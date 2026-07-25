@@ -1,11 +1,10 @@
 import { Shell } from "@/components/shell"
-
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
+  CardDescription,
 } from "@/components/ui/card"
 import { ConvexFileUpload } from "./convex-file-upload"
 
@@ -14,7 +13,10 @@ export default function MainView() {
     <Shell className="col-span-6 px-6">
       <Card>
         <CardHeader>
-          <CardTitle>Image Upload</CardTitle>
+          <CardTitle>AI Background Removal &amp; Shadow Benchmarking</CardTitle>
+          <CardDescription>
+            Upload product images, configure solid HTML background colors, shadow modes, and compare AI model providers.
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <ConvexFileUpload />
