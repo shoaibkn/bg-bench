@@ -20,7 +20,7 @@ import { Upload, X, Loader2, Wand2, Download, Check, AlertCircle, ImageIcon } fr
 import Image from "next/image"
 import * as React from "react"
 import { toast } from "sonner"
-import { ModelTier, ShadowMode, MODEL_REGISTRY } from "@/lib/modelRegistry"
+import { PipelineOption, ShadowMode, FluxVariant, BackgroundStyle, getPipelineInfo } from "@/lib/modelRegistry"
 import { BgRemovalPanel } from "./bg-removal-panel"
 
 export type FitStrategy = "contain" | "cover" | "stretch"
@@ -32,8 +32,10 @@ export function ConvexFileUpload() {
   const [isDownloadingAll, setIsDownloadingAll] = React.useState(false)
   const [files, setFiles] = React.useState<File[]>([])
 
-  // AI Background Removal Workflow Parameters
-  const [selectedTier, setSelectedTier] = React.useState<ModelTier>("cheapest")
+  // AI Pipeline Parameters
+  const [pipelineOption, setPipelineOption] = React.useState<PipelineOption>("option_1_lowest_cost")
+  const [fluxVariant, setFluxVariant] = React.useState<FluxVariant>("flux_pro")
+  const [bgStyle, setBgStyle] = React.useState<BackgroundStyle>("solid")
   const [shadowMode, setShadowMode] = React.useState<ShadowMode>("generate")
   const [backgroundColor, setBackgroundColor] = React.useState<string>("#FFFFFF")
 
@@ -108,21 +110,21 @@ export function ConvexFileUpload() {
   const executeBgRemovalWorkflow = async (fileDoc: (typeof uploadedFiles)[0]) => {
     if (!fileDoc.url) throw new Error("Source image not found")
 
-    const model = MODEL_REGISTRY[selectedTier]
+    const pipelineInfo = getPipelineInfo(pipelineOption, fluxVariant)
     const startTime = Date.now()
 
     // 1. Create Job record in Convex DB
     const jobId = await createBgJob({
       uploadId: fileDoc._id,
-      tier: selectedTier,
-      modelId: model.id,
+      tier: pipelineOption as any,
+      modelId: pipelineInfo.id,
       shadowMode,
-      backgroundColor,
+      backgroundColor: bgStyle === "solid" ? backgroundColor : bgStyle,
       targetWidth,
       targetHeight,
       targetPpi,
       fitStrategy,
-      costEstimate: model.costPerImage,
+      costEstimate: pipelineInfo.costPerImage,
     })
 
     await updateJobStatus({ jobId, status: "processing" })
@@ -136,7 +138,12 @@ export function ConvexFileUpload() {
       // 3. Prepare FormData for Next.js AI & Sharp processing route
       const formData = new FormData()
       formData.append("file", originalBlob, fileDoc.name)
-      formData.append("tier", selectedTier)
+      if (fileDoc.url) {
+        formData.append("imageUrl", fileDoc.url)
+      }
+      formData.append("pipelineOption", pipelineOption)
+      formData.append("fluxVariant", fluxVariant)
+      formData.append("bgStyle", bgStyle)
       formData.append("shadowMode", shadowMode)
       formData.append("backgroundColor", backgroundColor)
       formData.append("targetWidth", targetWidth.toString())
@@ -152,7 +159,27 @@ export function ConvexFileUpload() {
 
       if (!apiResp.ok) {
         const errJson = await apiResp.json().catch(() => ({}))
-        throw new Error(errJson.error || `Processing failed (${apiResp.status})`)
+        const errorMsg = errJson.error || `Processing failed (${apiResp.status})`
+
+        if (errorMsg.startsWith("MISSING_API_KEY:")) {
+          toast.warning("API Key Required", {
+            description: errorMsg.replace("MISSING_API_KEY: ", ""),
+            duration: 6000,
+          })
+        }
+
+        throw new Error(errorMsg)
+      }
+
+      // Check if server used a fallback model instead of selected primary option
+      const fallbackUsed = apiResp.headers.get("X-Fallback-Used") === "true"
+      const fallbackReason = apiResp.headers.get("X-Fallback-Reason")
+
+      if (fallbackUsed && fallbackReason) {
+        toast.warning("Fallback Model Used", {
+          description: fallbackReason,
+          duration: 6000,
+        })
       }
 
       const processedBlob = await apiResp.blob()
@@ -194,8 +221,8 @@ export function ConvexFileUpload() {
     if (uploadedFiles.length === 0) return
 
     setIsBatchProcessing(true)
-    const model = MODEL_REGISTRY[selectedTier]
-    toast.info(`Processing ${uploadedFiles.length} background removal job(s)...`)
+    const pipelineInfo = getPipelineInfo(pipelineOption, fluxVariant)
+    toast.info(`Processing ${uploadedFiles.length} image(s) via ${pipelineInfo.name}...`)
 
     let successCount = 0
     let errorCount = 0
@@ -215,8 +242,8 @@ export function ConvexFileUpload() {
     setIsBatchProcessing(false)
 
     if (errorCount === 0) {
-      toast.success(`Completed AI removal for all ${successCount} image(s)!`, {
-        description: `Provider: ${model.name} • Solid Background: ${backgroundColor}`,
+      toast.success(`Completed AI pipeline for all ${successCount} image(s)!`, {
+        description: `${pipelineInfo.name} • Cost: ~$${(pipelineInfo.costPerImage * successCount).toFixed(4)}`,
       })
     } else {
       toast.warning(`Finished batch: ${successCount} succeeded, ${errorCount} failed`)
@@ -230,7 +257,9 @@ export function ConvexFileUpload() {
       await executeBgRemovalWorkflow(fileDoc)
       toast.success(`Completed background removal for ${fileDoc.name}`)
     } catch (err: any) {
-      toast.error(err.message || "Processing failed")
+      if (!err.message?.startsWith("MISSING_API_KEY:")) {
+        toast.error(err.message || "Processing failed")
+      }
     } finally {
       setProcessingId(null)
     }
@@ -247,7 +276,7 @@ export function ConvexFileUpload() {
       const link = document.createElement("a")
       link.href = objectUrl
       link.download = jobResultUrl
-        ? `nobg-${fileDoc.name}`
+        ? `processed-${fileDoc.name}`
         : fileDoc.resizedUrl
           ? `resized-${fileDoc.name}`
           : fileDoc.name
@@ -288,7 +317,7 @@ export function ConvexFileUpload() {
       <FileUpload
         accept="image/*"
         maxFiles={8}
-        maxSize={4 * 1024 * 1024}
+        maxSize={8 * 1024 * 1024}
         onAccept={(acceptedFiles) => setFiles(acceptedFiles)}
         onUpload={onUpload}
         multiple
@@ -298,7 +327,7 @@ export function ConvexFileUpload() {
           <div className="flex flex-col items-center gap-1">
             <Upload className="size-4 text-muted-foreground" />
             <span className="font-medium text-xs">Drag &amp; drop product images or browse</span>
-            <span className="text-[11px] text-muted-foreground">Up to 8 files, 4MB max per image</span>
+            <span className="text-[11px] text-muted-foreground">Up to 8 files, 8MB max per image</span>
           </div>
           <FileUploadTrigger asChild>
             <Button variant="outline" size="xs" className="mt-2">
@@ -326,8 +355,12 @@ export function ConvexFileUpload() {
 
       {/* 2. AI Background Removal Workflow Panel */}
       <BgRemovalPanel
-        selectedTier={selectedTier}
-        onSelectTier={setSelectedTier}
+        pipelineOption={pipelineOption}
+        onSelectPipelineOption={setPipelineOption}
+        fluxVariant={fluxVariant}
+        onChangeFluxVariant={setFluxVariant}
+        bgStyle={bgStyle}
+        onChangeBgStyle={setBgStyle}
         shadowMode={shadowMode}
         onChangeShadowMode={setShadowMode}
         backgroundColor={backgroundColor}
@@ -350,7 +383,7 @@ export function ConvexFileUpload() {
         <div className="space-y-3">
           <div className="flex items-center justify-between">
             <span className="font-semibold text-xs text-foreground">
-              Uploaded Images &amp; AI Results ({uploadedFiles.length})
+              Uploaded Images &amp; AI Benchmark Results ({uploadedFiles.length})
             </span>
             <Button
               size="xs"
@@ -466,7 +499,7 @@ export function ConvexFileUpload() {
                   {/* Metadata Bar */}
                   {job && (
                     <div className="text-[10px] text-muted-foreground flex items-center justify-between border-t pt-1.5 font-mono">
-                      <span>Tier: {job.tier} ({job.shadowMode})</span>
+                      <span>Pipeline: {job.tier} ({job.shadowMode})</span>
                       <span>Cost: ${job.costEstimate?.toFixed(4)}</span>
                     </div>
                   )}

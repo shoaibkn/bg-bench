@@ -1,14 +1,18 @@
 "use client"
 
 import * as React from "react"
-import { ModelTier, ShadowMode } from "@/lib/modelRegistry"
+import { PipelineOption, ShadowMode, FluxVariant, BackgroundStyle } from "@/lib/modelRegistry"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Loader2 } from "lucide-react"
 
 interface BgRemovalPanelProps {
-  selectedTier: ModelTier
-  onSelectTier: (tier: ModelTier) => void
+  pipelineOption: PipelineOption
+  onSelectPipelineOption: (option: PipelineOption) => void
+  fluxVariant: FluxVariant
+  onChangeFluxVariant: (variant: FluxVariant) => void
+  bgStyle: BackgroundStyle
+  onChangeBgStyle: (style: BackgroundStyle) => void
   shadowMode: ShadowMode
   onChangeShadowMode: (mode: ShadowMode) => void
   backgroundColor: string
@@ -27,8 +31,12 @@ interface BgRemovalPanelProps {
 }
 
 export function BgRemovalPanel({
-  selectedTier,
-  onSelectTier,
+  pipelineOption,
+  onSelectPipelineOption,
+  fluxVariant,
+  onChangeFluxVariant,
+  bgStyle,
+  onChangeBgStyle,
   shadowMode,
   onChangeShadowMode,
   backgroundColor,
@@ -48,33 +56,66 @@ export function BgRemovalPanel({
   return (
     <div className="border rounded-md p-3 bg-background space-y-3 text-xs">
       <div className="flex flex-wrap items-center gap-3">
-        {/* Tier select */}
+        {/* Pipeline Option Select */}
         <div className="flex items-center gap-1">
-          <span className="text-muted-foreground">Tier:</span>
+          <span className="text-muted-foreground font-medium">Pipeline:</span>
           <select
-            value={selectedTier}
-            onChange={(e) => onSelectTier(e.target.value as ModelTier)}
-            className="h-7 text-xs border rounded px-1 bg-background"
+            value={pipelineOption}
+            onChange={(e) => onSelectPipelineOption(e.target.value as PipelineOption)}
+            className="h-7 text-xs border rounded px-1 bg-background font-medium"
           >
-            <option value="cheapest">Cheapest ($0.0005) - Replicate</option>
-            <option value="best_value_fal">Best Value ($0.0015) - Fal Bria 2.0</option>
-            <option value="best_value_photoroom">Best Value ($0.0020) - Photoroom</option>
+            <option value="option_1_lowest_cost">Option 1 — Lowest Cost (~$0.005–$0.015)</option>
+            <option value="option_2_best_value">Option 2 — Best Value (~$0.036)</option>
+            <option value="option_3_highest_quality">Option 3 — Highest Quality (~$0.043–$0.058)</option>
           </select>
         </div>
 
-        {/* HTML Color Picker */}
+        {/* FLUX Model Toggle inside Option 3 */}
+        {pipelineOption === "option_3_highest_quality" && (
+          <div className="flex items-center gap-1">
+            <span className="text-muted-foreground">FLUX Model:</span>
+            <select
+              value={fluxVariant}
+              onChange={(e) => onChangeFluxVariant(e.target.value as FluxVariant)}
+              className="h-7 text-xs border rounded px-1 bg-background"
+            >
+              <option value="flux_dev">FLUX.1 Dev ($0.025)</option>
+              <option value="flux_pro">FLUX.1 Pro ($0.040)</option>
+            </select>
+          </div>
+        )}
+
+        {/* Background Style Select */}
         <div className="flex items-center gap-1">
-          <span className="text-muted-foreground">BG:</span>
-          <input
-            type="color"
-            value={backgroundColor}
-            onChange={(e) => onChangeBackgroundColor(e.target.value)}
-            className="size-6 cursor-pointer border rounded bg-background p-0"
-          />
-          <span className="font-mono text-[11px]">{backgroundColor}</span>
+          <span className="text-muted-foreground">BG Style:</span>
+          <select
+            value={bgStyle}
+            onChange={(e) => onChangeBgStyle(e.target.value as BackgroundStyle)}
+            className="h-7 text-xs border rounded px-1 bg-background"
+          >
+            <option value="solid">Solid Color Canvas</option>
+            <option value="studio_marble">AI Studio Marble</option>
+            <option value="studio_wood">AI Studio Wood</option>
+            <option value="studio_podium">AI Studio Podium</option>
+            <option value="studio_minimalist">AI Studio Minimalist</option>
+          </select>
         </div>
 
-        {/* Shadow mode select */}
+        {/* HTML Color Picker (for solid background style) */}
+        {bgStyle === "solid" && (
+          <div className="flex items-center gap-1">
+            <span className="text-muted-foreground">Color:</span>
+            <input
+              type="color"
+              value={backgroundColor}
+              onChange={(e) => onChangeBackgroundColor(e.target.value)}
+              className="size-6 cursor-pointer border rounded bg-background p-0"
+            />
+            <span className="font-mono text-[11px]">{backgroundColor}</span>
+          </div>
+        )}
+
+        {/* Shadow Mode Select */}
         <div className="flex items-center gap-1">
           <span className="text-muted-foreground">Shadow:</span>
           <select
@@ -82,9 +123,9 @@ export function BgRemovalPanel({
             onChange={(e) => onChangeShadowMode(e.target.value as ShadowMode)}
             className="h-7 text-xs border rounded px-1 bg-background"
           >
-            <option value="generate">Generate</option>
-            <option value="preserve">Preserve</option>
-            <option value="none">None</option>
+            <option value="generate">Generate Ground Shadow</option>
+            <option value="preserve">Preserve Continuous Alpha</option>
+            <option value="none">None (Pure Cutout)</option>
           </select>
         </div>
 
@@ -144,7 +185,7 @@ export function BgRemovalPanel({
                 Processing...
               </>
             ) : (
-              `Process AI Removal (${imageCount})`
+              `Process AI Pipeline (${imageCount})`
             )}
           </Button>
         </div>
