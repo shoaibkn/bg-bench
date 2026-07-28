@@ -1,6 +1,17 @@
 import { NextRequest, NextResponse } from "next/server"
 import sharp from "sharp"
-import { PipelineOption, FluxVariant, BackgroundStyle, ShadowMode } from "@/lib/modelRegistry"
+import {
+  ModelTier,
+  ShadowMode,
+  OpenAiModel,
+  OpenAiQuality,
+  OpenAiSize,
+  FluxModel,
+  FLUX_SUB_MODELS,
+  DEFAULT_PACKSHOT_PROMPT,
+  getModelInfo,
+} from "@/lib/modelRegistry"
+import { generateContactShadow, compositeContactShadow } from "@/src/shadow"
 
 function hexToRgb(hex: string): { r: number; g: number; b: number; alpha: number } {
   let cleanHex = hex.replace("#", "")
@@ -20,58 +31,6 @@ function hexToRgb(hex: string): { r: number; g: number; b: number; alpha: number
     b: num & 255,
     alpha: 1,
   }
-}
-
-/**
- * Smart local background remover using color distance & brightness thresholding
- */
-async function removeWhiteBackgroundLocally(imageBuffer: Buffer): Promise<Buffer> {
-  const meta = await sharp(imageBuffer).metadata()
-  const width = meta.width || 1000
-  const height = meta.height || 1000
-
-  const rawPixelData = await sharp(imageBuffer)
-    .ensureAlpha()
-    .raw()
-    .toBuffer()
-
-  const bgR = rawPixelData[0]
-  const bgG = rawPixelData[1]
-  const bgB = rawPixelData[2]
-
-  const alphaMask = Buffer.alloc(width * height)
-  for (let i = 0; i < width * height; i++) {
-    const r = rawPixelData[i * 4]
-    const g = rawPixelData[i * 4 + 1]
-    const b = rawPixelData[i * 4 + 2]
-
-    const dist = Math.sqrt(
-      Math.pow(r - bgR, 2) + Math.pow(g - bgG, 2) + Math.pow(b - bgB, 2)
-    )
-
-    const maxC = Math.max(r, g, b)
-    const minC = Math.min(r, g, b)
-    const saturation = maxC - minC
-
-    if (dist < 70 || (r > 165 && g > 165 && b > 165 && saturation < 35)) {
-      alphaMask[i] = 0
-    } else {
-      alphaMask[i] = 255
-    }
-  }
-
-  return await sharp(rawPixelData, {
-    raw: { width, height, channels: 4 },
-  })
-    .composite([
-      {
-        input: alphaMask,
-        raw: { width, height, channels: 1 },
-        blend: "dest-in",
-      },
-    ])
-    .png()
-    .toBuffer()
 }
 
 /**
@@ -165,285 +124,431 @@ async function stripShadowForPureCutout(transparentBuffer: Buffer): Promise<Buff
 }
 
 /**
- * Generates a realistic ground contact shadow located strictly under the product base
+ * Call Direct Bria AI API for background removal
  */
-async function generateGroundContactShadow(
-  fgBuffer: Buffer,
-  width: number,
-  height: number
-): Promise<Buffer> {
-  const rgbaBuffer = await sharp(fgBuffer)
-    .ensureAlpha()
-    .png()
-    .toBuffer()
+async function callDirectBriaBgRemoval(imageBuffer: Buffer, _imageUrl?: string): Promise<Buffer> {
+  const apiKey = process.env.BRIA_API_KEY
+  if (!apiKey) {
+    throw new Error("MISSING_API_KEY: BRIA_API_KEY is not configured in .env.local")
+  }
 
-  const alphaChannel = await sharp(rgbaBuffer)
-    .extractChannel("alpha")
-    .png()
-    .toBuffer()
+  const blob = new Blob([new Uint8Array(imageBuffer)], { type: "image/jpeg" })
+  const formData = new FormData()
+  formData.append("file", blob, "product.jpg")
 
-  const baseShadowMask = await sharp({
-    create: {
-      width,
-      height,
-      channels: 4,
-      background: { r: 15, g: 15, b: 15, alpha: 0.4 },
+  const response = await fetch("https://engine.prod.bria-api.com/v1/background/remove", {
+    method: "POST",
+    headers: {
+      api_token: apiKey,
     },
+    body: formData,
   })
-    .composite([{ input: alphaChannel, blend: "dest-in" }])
-    .png()
-    .toBuffer()
 
-  return await sharp(baseShadowMask)
-    .blur(8)
-    .png()
-    .toBuffer()
+  if (!response.ok) {
+    const errText = await response.text()
+    if (response.status === 401) {
+      throw new Error("MISSING_API_KEY: Invalid BRIA_API_KEY provided in .env.local")
+    }
+    throw new Error(`Direct Bria AI API error (${response.status}): ${errText}`)
+  }
+
+  const json = await response.json()
+  const outputUrl = json.result_url || json.output_url || json.result || json.data?.result_url
+
+  if (!outputUrl) {
+    throw new Error("Direct Bria AI API returned no output image URL")
+  }
+
+  const imgResp = await fetch(outputUrl)
+  if (!imgResp.ok) {
+    throw new Error(`Failed to download result image from Bria output URL: ${outputUrl}`)
+  }
+
+  const arrayBuf = await imgResp.arrayBuffer()
+  return Buffer.from(arrayBuf)
 }
 
 /**
- * Call Fal.ai BiRefNet API (fal-ai/birefnet with refine_foreground: true)
+ * Call Fal.ai API (fal-ai/birefnet) for product cutout background removal
  */
-async function callBiRefNetBgRemoval(imageBuffer: Buffer, imageUrl?: string): Promise<Buffer> {
-  const key = process.env.FAL_KEY
-  if (!key) {
+async function callFalBgRemoval(imageBuffer: Buffer, imageUrl?: string): Promise<Buffer> {
+  const apiKey = process.env.FAL_KEY
+  if (!apiKey) {
     throw new Error("MISSING_API_KEY: FAL_KEY is not configured in .env.local")
   }
 
-  const finalInputUrl = imageUrl || `data:image/png;base64,${imageBuffer.toString("base64")}`
+  const inputUrl = imageUrl || `data:image/jpeg;base64,${imageBuffer.toString("base64")}`
 
   const response = await fetch("https://fal.run/fal-ai/birefnet", {
     method: "POST",
     headers: {
-      Authorization: `Key ${key}`,
+      Authorization: `Key ${apiKey}`,
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      image_url: finalInputUrl,
-      refine_foreground: true,
+      image_url: inputUrl,
     }),
   })
 
   if (!response.ok) {
     const errText = await response.text()
-    throw new Error(`Fal.ai BiRefNet API error (${response.status}): ${errText}`)
+    throw new Error(`Fal.ai API error (${response.status}): ${errText}`)
   }
 
-  const result = await response.json()
-  const outputUrl = result.image?.url || result.output_url || result.data?.image?.url
+  const json = await response.json()
+  const outputUrl = json.image?.url || json.image_url || json.output?.url
 
   if (!outputUrl) {
-    throw new Error("Fal.ai BiRefNet model returned no output URL")
+    throw new Error("Fal.ai API returned no output image URL")
   }
 
   const imgResp = await fetch(outputUrl)
+  if (!imgResp.ok) {
+    throw new Error(`Failed to download image from Fal.ai output URL: ${outputUrl}`)
+  }
+
   const arrayBuf = await imgResp.arrayBuffer()
   return Buffer.from(arrayBuf)
 }
 
 /**
- * Call Fal.ai Bria Product Cutout API (fal-ai/bria/background/remove with preserve_alpha)
- */
-async function callBriaBgRemoval(imageBuffer: Buffer, imageUrl?: string): Promise<Buffer> {
-  const key = process.env.FAL_KEY
-  if (!key) {
-    throw new Error("MISSING_API_KEY: FAL_KEY is not configured in .env.local")
-  }
-
-  const finalInputUrl = imageUrl || `data:image/png;base64,${imageBuffer.toString("base64")}`
-
-  const response = await fetch("https://fal.run/fal-ai/bria/background/remove", {
-    method: "POST",
-    headers: {
-      Authorization: `Key ${key}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      image_url: finalInputUrl,
-      preserve_alpha: true,
-    }),
-  })
-
-  if (!response.ok) {
-    const errText = await response.text()
-    throw new Error(`Fal.ai Bria API error (${response.status}): ${errText}`)
-  }
-
-  const result = await response.json()
-  const outputUrl = result.image?.url || result.output_url || result.data?.image?.url
-
-  if (!outputUrl) {
-    throw new Error("Fal.ai Bria model returned no output URL")
-  }
-
-  const imgResp = await fetch(outputUrl)
-  const arrayBuf = await imgResp.arrayBuffer()
-  return Buffer.from(arrayBuf)
-}
-
-/**
- * Call Replicate API (lucataco/remove-bg)
+ * Call Replicate API for background removal
  */
 async function callReplicateBgRemoval(imageBuffer: Buffer, imageUrl?: string): Promise<Buffer> {
-  const token = process.env.REPLICATE_API_TOKEN
-  if (!token) {
+  const apiKey = process.env.REPLICATE_API_TOKEN
+  if (!apiKey) {
     throw new Error("MISSING_API_KEY: REPLICATE_API_TOKEN is not configured in .env.local")
   }
 
-  const finalInputUrl = imageUrl || `data:image/png;base64,${imageBuffer.toString("base64")}`
+  const inputUrl = imageUrl || `data:image/jpeg;base64,${imageBuffer.toString("base64")}`
 
-  let response: Response | null = null
-  let attempts = 0
-
-  while (attempts < 3) {
-    attempts++
-    response = await fetch("https://api.replicate.com/v1/predictions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-        Prefer: "wait=60",
+  const response = await fetch("https://api.replicate.com/v1/predictions", {
+    method: "POST",
+    headers: {
+      Authorization: `Token ${apiKey}`,
+      "Content-Type": "application/json",
+      Prefer: "wait",
+    },
+    body: JSON.stringify({
+      version: "99a19c5c7602e3b1c6183f06e23eb00e62061e3895e69e2a87a070e176b66e3e",
+      input: {
+        image: inputUrl,
       },
-      body: JSON.stringify({
-        version: "95fcc2a26d3899cd6c2691c900465aaeff466285a65c14638cc5f36f34befaf1",
-        input: { image: finalInputUrl },
-      }),
-    })
+    }),
+  })
 
+  if (!response.ok) {
+    const errText = await response.text()
     if (response.status === 429) {
-      console.warn(`Replicate 429 rate limit hit (attempt ${attempts}), waiting 3s...`)
-      await new Promise((res) => setTimeout(res, 3000))
-      continue
+      throw new Error("MISSING_API_KEY: Replicate rate limit/quota exceeded.")
     }
-
-    break
+    throw new Error(`Replicate API error (${response.status}): ${errText}`)
   }
 
-  if (!response || !response.ok) {
-    const errText = response ? await response.text() : "Request failed"
-    throw new Error(`Replicate API error (${response?.status}): ${errText}`)
-  }
-
-  let result = await response.json()
-
-  let pollAttempts = 0
-  while (
-    result.status !== "succeeded" &&
-    result.status !== "failed" &&
-    result.status !== "canceled" &&
-    pollAttempts < 30
-  ) {
-    pollAttempts++
-    await new Promise((resolve) => setTimeout(resolve, 1000))
-    const getUrl = result.urls?.get
-    if (!getUrl) break
-
-    const pollResp = await fetch(getUrl, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-    if (pollResp.ok) {
-      result = await pollResp.json()
-    }
-  }
-
-  if (result.status === "failed") {
-    throw new Error(`Replicate prediction failed: ${result.error || "Unknown error"}`)
-  }
-
-  const outputUrl = Array.isArray(result.output) ? result.output[0] : result.output
+  const json = await response.json()
+  const outputUrl = Array.isArray(json.output) ? json.output[0] : json.output
 
   if (!outputUrl) {
-    throw new Error("Replicate model returned no output URL")
+    throw new Error("Replicate API returned no output image URL")
   }
 
   const imgResp = await fetch(outputUrl)
+  if (!imgResp.ok) {
+    throw new Error(`Failed to download image from Replicate output URL: ${outputUrl}`)
+  }
+
   const arrayBuf = await imgResp.arrayBuffer()
   return Buffer.from(arrayBuf)
 }
 
 /**
- * Call FLUX.1 Studio Relighting & Packshot API (Fal.ai / Replicate)
+ * Call Photoroom Commercial API for background removal
+ */
+async function callPhotoroomBgRemoval(imageBuffer: Buffer, imageUrl?: string): Promise<Buffer> {
+  const apiKey = process.env.PHOTOROOM_API_KEY
+  if (!apiKey || apiKey === "your_photoroom_api_key_here") {
+    throw new Error("MISSING_API_KEY: PHOTOROOM_API_KEY is not configured in .env.local")
+  }
+
+  if (imageUrl) {
+    const response = await fetch("https://sdk.photoroom.com/v1/segment", {
+      method: "POST",
+      headers: {
+        "x-api-key": apiKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        image_url: imageUrl,
+        format: "png",
+      }),
+    })
+
+    if (response.ok) {
+      const arrayBuf = await response.arrayBuffer()
+      return Buffer.from(arrayBuf)
+    }
+  }
+
+  const blob = new Blob([new Uint8Array(imageBuffer)], { type: "image/jpeg" })
+  const formData = new FormData()
+  formData.append("image_file", blob, "product.jpg")
+  formData.append("format", "png")
+
+  const response = await fetch("https://sdk.photoroom.com/v1/segment", {
+    method: "POST",
+    headers: {
+      "x-api-key": apiKey,
+    },
+    body: formData,
+  })
+
+  if (!response.ok) {
+    const errText = await response.text()
+    throw new Error(`Photoroom API error (${response.status}): ${errText}`)
+  }
+
+  const arrayBuf = await response.arrayBuffer()
+  return Buffer.from(arrayBuf)
+}
+
+/**
+ * Call OpenAI GPT Image API for Studio AI Edits with Sub-Model, Quality & Size Selection
+ */
+async function callOpenAiStudioPackshot(
+  imageBuffer: Buffer,
+  prompt?: string,
+  openAiModel: OpenAiModel = "gpt-image-2",
+  openAiQuality: OpenAiQuality = "medium",
+  openAiSize: OpenAiSize = "1024x1024"
+): Promise<Buffer> {
+  const apiKey = process.env.OPENAI_API_KEY
+  if (!apiKey) {
+    throw new Error("MISSING_API_KEY: OPENAI_API_KEY is not configured in .env.local")
+  }
+
+  const finalPrompt = prompt || DEFAULT_PACKSHOT_PROMPT
+
+  const [wStr, hStr] = openAiSize.split("x")
+  const targetW = parseInt(wStr, 10) || 1024
+  const targetH = parseInt(hStr, 10) || 1024
+
+  const pngBuffer = await sharp(imageBuffer)
+    .resize(targetW, targetH, { fit: "contain", background: { r: 255, g: 255, b: 255, alpha: 1 } })
+    .ensureAlpha()
+    .png()
+    .toBuffer()
+
+  const blob = new Blob([new Uint8Array(pngBuffer)], { type: "image/png" })
+  const formData = new FormData()
+  formData.append("image", blob, "product.png")
+  formData.append("model", openAiModel)
+  formData.append("prompt", finalPrompt)
+  formData.append("n", "1")
+  formData.append("size", openAiSize)
+  formData.append("quality", openAiQuality)
+
+  let response = await fetch("https://api.openai.com/v1/images/edits", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: formData,
+  })
+
+  if (!response.ok && response.status === 400) {
+    const errText = await response.text()
+    if (errText.includes(openAiModel) || errText.includes("does not exist")) {
+      console.warn(`${openAiModel} unavailable, falling back to gpt-image-1.5...`)
+      const fallbackFormData = new FormData()
+      fallbackFormData.append("image", blob, "product.png")
+      fallbackFormData.append("model", "gpt-image-1.5")
+      fallbackFormData.append("prompt", finalPrompt)
+      fallbackFormData.append("n", "1")
+      fallbackFormData.append("size", openAiSize)
+      fallbackFormData.append("quality", openAiQuality)
+
+      response = await fetch("https://api.openai.com/v1/images/edits", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: fallbackFormData,
+      })
+    } else {
+      throw new Error(`OpenAI API error (${response.status}): ${errText}`)
+    }
+  }
+
+  if (!response.ok) {
+    const errText = await response.text()
+    throw new Error(`OpenAI API error (${response.status}): ${errText}`)
+  }
+
+  const json = await response.json()
+  const b64Data = json.data?.[0]?.b64_json
+  const outputUrl = json.data?.[0]?.url || (b64Data ? `data:image/png;base64,${b64Data}` : undefined)
+
+  if (!outputUrl && !b64Data) {
+    throw new Error("OpenAI API returned no output image data")
+  }
+
+  if (outputUrl && outputUrl.startsWith("http")) {
+    const imgResp = await fetch(outputUrl)
+    if (!imgResp.ok) {
+      throw new Error(`Failed to download image from OpenAI output URL: ${outputUrl}`)
+    }
+    const arrayBuf = await imgResp.arrayBuffer()
+    return Buffer.from(arrayBuf)
+  }
+
+  return Buffer.from(b64Data, "base64")
+}
+
+/**
+ * Call Google Gemini Image AI API for Studio AI Packshots with Product Preservation
+ */
+async function callGeminiStudioPackshot(imageBuffer: Buffer, prompt?: string): Promise<Buffer> {
+  const apiKey = process.env.GEMINI_API_KEY
+  if (!apiKey) {
+    throw new Error("MISSING_API_KEY: GEMINI_API_KEY is not configured in .env.local")
+  }
+
+  const finalPrompt = prompt || DEFAULT_PACKSHOT_PROMPT
+
+  const pngBuffer = await sharp(imageBuffer)
+    .resize(1024, 1024, { fit: "contain", background: { r: 255, g: 255, b: 255, alpha: 1 } })
+    .ensureAlpha()
+    .png()
+    .toBuffer()
+
+  const base64Img = pngBuffer.toString("base64")
+
+  let response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=${apiKey}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: "image/png",
+                  data: base64Img,
+                },
+              },
+              {
+                text: finalPrompt,
+              },
+            ],
+          },
+        ],
+      }),
+    }
+  )
+
+  if (!response.ok && (response.status === 404 || response.status === 400)) {
+    const errText = await response.text()
+    if (errText.includes("gemini-2.5-flash-image") || errText.includes("not found")) {
+      console.warn("gemini-2.5-flash-image unavailable, falling back to gemini-3.1-flash-image...")
+      response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: "image/png",
+                      data: base64Img,
+                    },
+                  },
+                  {
+                    text: finalPrompt,
+                  },
+                ],
+              },
+            ],
+          }),
+        }
+      )
+    } else {
+      throw new Error(`Google Gemini API error (${response.status}): ${errText}`)
+    }
+  }
+
+  if (!response.ok) {
+    const errText = await response.text()
+    if (response.status === 429) {
+      throw new Error("MISSING_API_KEY: Google Gemini API quota exceeded. Please check billing or try later.")
+    }
+    throw new Error(`Google Gemini API error (${response.status}): ${errText}`)
+  }
+
+  const json = await response.json()
+  const part = json.candidates?.[0]?.content?.parts?.[0]
+  const inlineData = part?.inlineData || part?.inline_data
+
+  if (inlineData?.data) {
+    return Buffer.from(inlineData.data, "base64")
+  }
+
+  throw new Error("Google Gemini API returned no image output data")
+}
+
+/**
+ * Call Black Forest Labs FLUX Studio AI API for Studio AI Packshots
  */
 async function callFluxStudioPackshot(
   imageBuffer: Buffer,
-  imageUrl: string | undefined,
-  fluxVariant: FluxVariant,
-  bgStyle: BackgroundStyle
+  prompt?: string,
+  fluxModel: FluxModel = "flux-pro-1.1"
 ): Promise<Buffer> {
-  const falKey = process.env.FAL_KEY
-  const replicateToken = process.env.REPLICATE_API_TOKEN
-
-  if (!falKey && !replicateToken) {
-    throw new Error("MISSING_API_KEY: FAL_KEY or REPLICATE_API_TOKEN is required for Option 3 FLUX Packshots")
+  const apiKey = process.env.FAL_KEY
+  if (!apiKey) {
+    throw new Error("MISSING_API_KEY: FAL_KEY is not configured in .env.local")
   }
 
-  let environmentPrompt = "clean studio background with realistic soft contact floor shadow"
-  if (bgStyle === "studio_marble") {
-    environmentPrompt = "luxurious white marble countertop studio background, soft warm lighting, soft product shadow"
-  } else if (bgStyle === "studio_wood") {
-    environmentPrompt = "rustic wooden table surface studio background, warm soft lighting, natural product shadow"
-  } else if (bgStyle === "studio_podium") {
-    environmentPrompt = "minimalist geometric podium display stand, studio lighting, elegant contact shadow"
-  } else if (bgStyle === "studio_minimalist") {
-    environmentPrompt = "soft neutral gradient studio backdrop, professional product photography lighting, soft floor shadow"
+  const subModel = FLUX_SUB_MODELS[fluxModel] || FLUX_SUB_MODELS["flux-pro-1.1"]
+  const finalPrompt = prompt || DEFAULT_PACKSHOT_PROMPT
+
+  const base64DataUrl = `data:image/jpeg;base64,${imageBuffer.toString("base64")}`
+
+  const response = await fetch(`https://fal.run/${subModel.endpoint}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Key ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      prompt: finalPrompt,
+      image_url: base64DataUrl,
+    }),
+  })
+
+  if (!response.ok) {
+    const errText = await response.text()
+    throw new Error(`FLUX API error (${response.status}): ${errText}`)
   }
 
-  if (falKey) {
-    const finalInputUrl = imageUrl || `data:image/png;base64,${imageBuffer.toString("base64")}`
-    const endpoint = fluxVariant === "flux_pro" ? "fal-ai/flux-pro/v1.1" : "fal-ai/flux/dev"
+  const json = await response.json()
+  const outputUrl = json.images?.[0]?.url || json.image?.url || json.output?.url
 
-    const response = await fetch(`https://fal.run/${endpoint}`, {
-      method: "POST",
-      headers: {
-        Authorization: `Key ${falKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        prompt: `Professional commercial product packshot of product on ${environmentPrompt}`,
-        image_url: finalInputUrl,
-      }),
-    })
-
-    if (response.ok) {
-      const result = await response.json()
-      const outputUrl = result.images?.[0]?.url || result.image?.url
-      if (outputUrl) {
-        const imgResp = await fetch(outputUrl)
-        const arrayBuf = await imgResp.arrayBuffer()
-        return Buffer.from(arrayBuf)
-      }
-    }
+  if (!outputUrl) {
+    throw new Error("FLUX API returned no output image URL")
   }
 
-  if (replicateToken) {
-    const finalInputUrl = imageUrl || `data:image/png;base64,${imageBuffer.toString("base64")}`
-    const response = await fetch("https://api.replicate.com/v1/predictions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${replicateToken}`,
-        "Content-Type": "application/json",
-        Prefer: "wait=60",
-      },
-      body: JSON.stringify({
-        version: "black-forest-labs/flux-1.1-pro",
-        input: {
-          prompt: `Commercial product packshot photography on ${environmentPrompt}`,
-          image: finalInputUrl,
-        },
-      }),
-    })
-
-    if (response.ok) {
-      const result = await response.json()
-      const outputUrl = Array.isArray(result.output) ? result.output[0] : result.output
-      if (outputUrl) {
-        const imgResp = await fetch(outputUrl)
-        const arrayBuf = await imgResp.arrayBuffer()
-        return Buffer.from(arrayBuf)
-      }
-    }
+  const imgResp = await fetch(outputUrl)
+  if (!imgResp.ok) {
+    throw new Error(`Failed to download image from FLUX output URL: ${outputUrl}`)
   }
 
-  throw new Error("FLUX Studio Packshot API call failed")
+  const arrayBuf = await imgResp.arrayBuffer()
+  return Buffer.from(arrayBuf)
 }
 
 export async function POST(req: NextRequest) {
@@ -451,10 +556,13 @@ export async function POST(req: NextRequest) {
     const formData = await req.formData()
     const file = formData.get("file") as File | null
     const imageUrl = (formData.get("imageUrl") as string) || undefined
-    const pipelineOption = ((formData.get("pipelineOption") as string) || "option_1_lowest_cost") as PipelineOption
-    const shadowMode = ((formData.get("shadowMode") as string) || "generate") as ShadowMode
-    const fluxVariant = ((formData.get("fluxVariant") as string) || "flux_pro") as FluxVariant
-    const bgStyle = ((formData.get("bgStyle") as string) || "solid") as BackgroundStyle
+    const selectedTier = ((formData.get("tier") as string) || "bria_direct") as ModelTier
+    const shadowMode = ((formData.get("shadowMode") as string) || "preserve") as ShadowMode
+    const openAiModel = ((formData.get("openAiModel") as string) || "gpt-image-2") as OpenAiModel
+    const openAiQuality = ((formData.get("openAiQuality") as string) || "medium") as OpenAiQuality
+    const openAiSize = ((formData.get("openAiSize") as string) || "1024x1024") as OpenAiSize
+    const fluxModel = ((formData.get("fluxModel") as string) || "flux-pro-1.1") as FluxModel
+    const customPrompt = (formData.get("prompt") as string) || undefined
     const backgroundColor = (formData.get("backgroundColor") as string) || "#FFFFFF"
     const targetWidth = parseInt(formData.get("targetWidth") as string, 10) || 1920
     const targetHeight = parseInt(formData.get("targetHeight") as string, 10) || 1080
@@ -467,77 +575,40 @@ export async function POST(req: NextRequest) {
 
     const rawBuffer = Buffer.from(await file.arrayBuffer())
 
-    // Validate Required API Keys for the selected Pipeline Option
-    if (pipelineOption === "option_2_best_value" && !process.env.FAL_KEY) {
-      return NextResponse.json(
-        { error: "MISSING_API_KEY: FAL_KEY is not configured in .env.local for Option 2 (Bria Cutout & Shadow)" },
-        { status: 400 }
-      )
-    }
-
-    if (pipelineOption === "option_3_highest_quality" && !process.env.FAL_KEY && !process.env.REPLICATE_API_TOKEN) {
-      return NextResponse.json(
-        { error: "MISSING_API_KEY: FAL_KEY or REPLICATE_API_TOKEN is required in .env.local for Option 3 (FLUX Studio Packshot)" },
-        { status: 400 }
-      )
-    }
-
+    // 1. Dispatch to requested Provider Endpoint
     let transparentProductBuffer: Buffer
-    let fallbackUsed = false
-    let fallbackReason = ""
 
-    if (pipelineOption === "option_2_best_value") {
-      try {
-        transparentProductBuffer = await callBriaBgRemoval(rawBuffer, imageUrl)
-      } catch (err1: any) {
-        console.warn("Option 2 Bria failed, using BiRefNet fallback:", err1.message)
-        transparentProductBuffer = await callBiRefNetBgRemoval(rawBuffer, imageUrl)
-        fallbackUsed = true
-        fallbackReason = "Bria API failed. Used BiRefNet model fallback."
-      }
-    } else if (pipelineOption === "option_3_highest_quality") {
-      let cutoutBuffer: Buffer
-      try {
-        cutoutBuffer = await callBiRefNetBgRemoval(rawBuffer, imageUrl)
-      } catch {
-        cutoutBuffer = await callBriaBgRemoval(rawBuffer, imageUrl)
-      }
-
-      try {
-        transparentProductBuffer = await callFluxStudioPackshot(cutoutBuffer, imageUrl, fluxVariant, bgStyle)
-      } catch (fluxErr: any) {
-        console.warn("FLUX Packshot failed, using cutout fallback:", fluxErr.message)
-        transparentProductBuffer = cutoutBuffer
-        fallbackUsed = true
-        fallbackReason = "FLUX.1 Studio Packshot API failed. Used product cutout fallback."
-      }
+    if (selectedTier === "fal") {
+      transparentProductBuffer = await callFalBgRemoval(rawBuffer, imageUrl)
+    } else if (selectedTier === "replicate") {
+      transparentProductBuffer = await callReplicateBgRemoval(rawBuffer, imageUrl)
+    } else if (selectedTier === "photoroom") {
+      transparentProductBuffer = await callPhotoroomBgRemoval(rawBuffer, imageUrl)
+    } else if (selectedTier === "openai") {
+      transparentProductBuffer = await callOpenAiStudioPackshot(rawBuffer, customPrompt, openAiModel, openAiQuality, openAiSize)
+    } else if (selectedTier === "gemini") {
+      transparentProductBuffer = await callGeminiStudioPackshot(rawBuffer, customPrompt)
+    } else if (selectedTier === "flux") {
+      transparentProductBuffer = await callFluxStudioPackshot(rawBuffer, customPrompt, fluxModel)
     } else {
-      // Option 1: BiRefNet or Replicate fallback
-      try {
-        transparentProductBuffer = await callBiRefNetBgRemoval(rawBuffer, imageUrl)
-      } catch (err1: any) {
-        console.warn("Option 1 BiRefNet failed, trying Replicate fallback:", err1.message)
-        try {
-          transparentProductBuffer = await callReplicateBgRemoval(rawBuffer, imageUrl)
-          fallbackUsed = true
-          fallbackReason = "BiRefNet API failed. Used Replicate (lucataco/remove-bg) fallback."
-        } catch (err2: any) {
-          console.warn("Option 1 Replicate failed, using local fallback:", err2.message)
-          transparentProductBuffer = await removeWhiteBackgroundLocally(rawBuffer)
-          fallbackUsed = true
-          fallbackReason = "Cloud AI models failed. Used local color-threshold fallback."
-        }
+      // Default to Direct Bria AI
+      if (!process.env.BRIA_API_KEY) {
+        return NextResponse.json(
+          { error: "MISSING_API_KEY: BRIA_API_KEY is not configured in .env.local" },
+          { status: 400 }
+        )
       }
+      transparentProductBuffer = await callDirectBriaBgRemoval(rawBuffer, imageUrl)
     }
 
-    // Process Shadow Modes
+    // 2. Process Shadow Modes
     if (shadowMode === "preserve") {
       transparentProductBuffer = await normalizePreservedShadow(transparentProductBuffer)
     } else if (shadowMode === "none") {
       transparentProductBuffer = await stripShadowForPureCutout(transparentProductBuffer)
     }
 
-    // Sharp Resizing Engine
+    // 3. Sharp Resizing Engine
     const sharpFit = fitStrategy === "stretch" ? "fill" : (fitStrategy as "contain" | "cover" | "fill")
 
     const resizedProductBuffer = await sharp(transparentProductBuffer)
@@ -555,34 +626,36 @@ export async function POST(req: NextRequest) {
     const w = meta.width || targetWidth
     const h = meta.height || targetHeight
 
-    // Background Canvas
-    const bgRgb = hexToRgb(backgroundColor)
-    const solidBackgroundBuffer = await sharp({
-      create: {
-        width: w,
-        height: h,
-        channels: 4,
-        background: bgRgb,
-      },
-    })
-      .png()
-      .toBuffer()
-
     let finalCompositeBuffer: Buffer
     const isCutout = await isIsolatedCutout(resizedProductBuffer)
+    const modelCategory = getModelInfo(selectedTier, openAiModel, fluxModel).category
 
-    if (shadowMode === "generate" && isCutout && pipelineOption === "option_1_lowest_cost") {
-      const groundShadow = await generateGroundContactShadow(resizedProductBuffer, w, h)
+    if (shadowMode === "generate" && modelCategory === "cutout" && isCutout) {
+      // Generate realistic Ground Contact Shadow ONLY for Cutout Extraction Providers (fal, replicate, bria_direct)
+      const contactShadowBuffer = await generateContactShadow(resizedProductBuffer, "Studio")
 
-      finalCompositeBuffer = await sharp(solidBackgroundBuffer)
-        .composite([
-          { input: groundShadow, top: 4, left: 0 },
-          { input: resizedProductBuffer, top: 0, left: 0 },
-        ])
-        .withMetadata({ density: targetPpi })
+      finalCompositeBuffer = await compositeContactShadow({
+        productBuffer: resizedProductBuffer,
+        shadowBuffer: contactShadowBuffer,
+        backgroundColor,
+        width: w,
+        height: h,
+        targetPpi,
+      })
+    } else {
+      // Composite for Preserved Continuous Shadow, AI Studio Outputs & Pure Cutouts
+      const bgRgb = hexToRgb(backgroundColor)
+      const solidBackgroundBuffer = await sharp({
+        create: {
+          width: w,
+          height: h,
+          channels: 4,
+          background: bgRgb,
+        },
+      })
         .png()
         .toBuffer()
-    } else {
+
       finalCompositeBuffer = await sharp(solidBackgroundBuffer)
         .composite([{ input: resizedProductBuffer, top: 0, left: 0 }])
         .withMetadata({ density: targetPpi })
@@ -594,8 +667,6 @@ export async function POST(req: NextRequest) {
       headers: {
         "Content-Type": "image/png",
         "Content-Disposition": `inline; filename="processed-${file.name}"`,
-        "X-Fallback-Used": fallbackUsed ? "true" : "false",
-        "X-Fallback-Reason": fallbackReason || "",
       },
     })
   } catch (error: any) {

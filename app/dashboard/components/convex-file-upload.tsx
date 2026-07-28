@@ -20,7 +20,16 @@ import { Upload, X, Loader2, Wand2, Download, Check, AlertCircle, ImageIcon } fr
 import Image from "next/image"
 import * as React from "react"
 import { toast } from "sonner"
-import { PipelineOption, ShadowMode, FluxVariant, BackgroundStyle, getPipelineInfo } from "@/lib/modelRegistry"
+import {
+  ModelTier,
+  ShadowMode,
+  OpenAiModel,
+  OpenAiQuality,
+  OpenAiSize,
+  FluxModel,
+  getModelInfo,
+  DEFAULT_PACKSHOT_PROMPT,
+} from "@/lib/modelRegistry"
 import { BgRemovalPanel } from "./bg-removal-panel"
 
 export type FitStrategy = "contain" | "cover" | "stretch"
@@ -33,11 +42,14 @@ export function ConvexFileUpload() {
   const [files, setFiles] = React.useState<File[]>([])
 
   // AI Pipeline Parameters
-  const [pipelineOption, setPipelineOption] = React.useState<PipelineOption>("option_1_lowest_cost")
-  const [fluxVariant, setFluxVariant] = React.useState<FluxVariant>("flux_pro")
-  const [bgStyle, setBgStyle] = React.useState<BackgroundStyle>("solid")
-  const [shadowMode, setShadowMode] = React.useState<ShadowMode>("generate")
+  const [selectedTier, setSelectedTier] = React.useState<ModelTier>("bria_direct")
+  const [shadowMode, setShadowMode] = React.useState<ShadowMode>("preserve")
+  const [openAiModel, setOpenAiModel] = React.useState<OpenAiModel>("gpt-image-2")
+  const [openAiQuality, setOpenAiQuality] = React.useState<OpenAiQuality>("medium")
+  const [openAiSize, setOpenAiSize] = React.useState<OpenAiSize>("1024x1024")
+  const [fluxModel, setFluxModel] = React.useState<FluxModel>("flux-pro-1.1")
   const [backgroundColor, setBackgroundColor] = React.useState<string>("#FFFFFF")
+  const [prompt, setPrompt] = React.useState<string>(DEFAULT_PACKSHOT_PROMPT)
 
   // Output Specs
   const [targetWidth, setTargetWidth] = React.useState(1920)
@@ -54,6 +66,11 @@ export function ConvexFileUpload() {
   const deleteUploadedFile = useMutation(api.files.deleteUploadedFile)
   const createBgJob = useMutation(api.bgJobs.createJob)
   const updateJobStatus = useMutation(api.bgJobs.updateJobStatus)
+
+  const handleResetPrompt = React.useCallback(() => {
+    setPrompt(DEFAULT_PACKSHOT_PROMPT)
+    toast.info("Reset prompt to default studio template")
+  }, [])
 
   const onUpload = React.useCallback(
     async (
@@ -110,21 +127,21 @@ export function ConvexFileUpload() {
   const executeBgRemovalWorkflow = async (fileDoc: (typeof uploadedFiles)[0]) => {
     if (!fileDoc.url) throw new Error("Source image not found")
 
-    const pipelineInfo = getPipelineInfo(pipelineOption, fluxVariant)
+    const modelInfo = getModelInfo(selectedTier, openAiModel, fluxModel)
     const startTime = Date.now()
 
     // 1. Create Job record in Convex DB
     const jobId = await createBgJob({
       uploadId: fileDoc._id,
-      tier: pipelineOption as any,
-      modelId: pipelineInfo.id,
+      tier: selectedTier,
+      modelId: modelInfo.id,
       shadowMode,
-      backgroundColor: bgStyle === "solid" ? backgroundColor : bgStyle,
+      backgroundColor,
       targetWidth,
       targetHeight,
       targetPpi,
       fitStrategy,
-      costEstimate: pipelineInfo.costPerImage,
+      costEstimate: modelInfo.costPerImage,
     })
 
     await updateJobStatus({ jobId, status: "processing" })
@@ -141,10 +158,13 @@ export function ConvexFileUpload() {
       if (fileDoc.url) {
         formData.append("imageUrl", fileDoc.url)
       }
-      formData.append("pipelineOption", pipelineOption)
-      formData.append("fluxVariant", fluxVariant)
-      formData.append("bgStyle", bgStyle)
+      formData.append("tier", selectedTier)
       formData.append("shadowMode", shadowMode)
+      formData.append("openAiModel", openAiModel)
+      formData.append("openAiQuality", openAiQuality)
+      formData.append("openAiSize", openAiSize)
+      formData.append("fluxModel", fluxModel)
+      formData.append("prompt", prompt)
       formData.append("backgroundColor", backgroundColor)
       formData.append("targetWidth", targetWidth.toString())
       formData.append("targetHeight", targetHeight.toString())
@@ -171,7 +191,7 @@ export function ConvexFileUpload() {
         throw new Error(errorMsg)
       }
 
-      // Check if server used a fallback model instead of selected primary option
+      // Check if server used a fallback model
       const fallbackUsed = apiResp.headers.get("X-Fallback-Used") === "true"
       const fallbackReason = apiResp.headers.get("X-Fallback-Reason")
 
@@ -221,8 +241,8 @@ export function ConvexFileUpload() {
     if (uploadedFiles.length === 0) return
 
     setIsBatchProcessing(true)
-    const pipelineInfo = getPipelineInfo(pipelineOption, fluxVariant)
-    toast.info(`Processing ${uploadedFiles.length} image(s) via ${pipelineInfo.name}...`)
+    const modelInfo = getModelInfo(selectedTier, openAiModel, fluxModel)
+    toast.info(`Processing ${uploadedFiles.length} image(s) via ${modelInfo.name}...`)
 
     let successCount = 0
     let errorCount = 0
@@ -242,8 +262,8 @@ export function ConvexFileUpload() {
     setIsBatchProcessing(false)
 
     if (errorCount === 0) {
-      toast.success(`Completed AI pipeline for all ${successCount} image(s)!`, {
-        description: `${pipelineInfo.name} • Cost: ~$${(pipelineInfo.costPerImage * successCount).toFixed(4)}`,
+      toast.success(`Completed AI removal for all ${successCount} image(s)!`, {
+        description: `${modelInfo.name} • Cost: ~$${(modelInfo.costPerImage * successCount).toFixed(4)}`,
       })
     } else {
       toast.warning(`Finished batch: ${successCount} succeeded, ${errorCount} failed`)
@@ -355,14 +375,21 @@ export function ConvexFileUpload() {
 
       {/* 2. AI Background Removal Workflow Panel */}
       <BgRemovalPanel
-        pipelineOption={pipelineOption}
-        onSelectPipelineOption={setPipelineOption}
-        fluxVariant={fluxVariant}
-        onChangeFluxVariant={setFluxVariant}
-        bgStyle={bgStyle}
-        onChangeBgStyle={setBgStyle}
+        selectedTier={selectedTier}
+        onSelectTier={setSelectedTier}
         shadowMode={shadowMode}
         onChangeShadowMode={setShadowMode}
+        openAiModel={openAiModel}
+        onChangeOpenAiModel={setOpenAiModel}
+        openAiQuality={openAiQuality}
+        onChangeOpenAiQuality={setOpenAiQuality}
+        openAiSize={openAiSize}
+        onChangeOpenAiSize={setOpenAiSize}
+        fluxModel={fluxModel}
+        onChangeFluxModel={setFluxModel}
+        prompt={prompt}
+        onChangePrompt={setPrompt}
+        onResetPrompt={handleResetPrompt}
         backgroundColor={backgroundColor}
         onChangeBackgroundColor={setBackgroundColor}
         targetWidth={targetWidth}
@@ -499,7 +526,7 @@ export function ConvexFileUpload() {
                   {/* Metadata Bar */}
                   {job && (
                     <div className="text-[10px] text-muted-foreground flex items-center justify-between border-t pt-1.5 font-mono">
-                      <span>Pipeline: {job.tier} ({job.shadowMode})</span>
+                      <span>Provider: {job.tier} ({job.shadowMode})</span>
                       <span>Cost: ${job.costEstimate?.toFixed(4)}</span>
                     </div>
                   )}
