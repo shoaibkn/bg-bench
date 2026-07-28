@@ -8,7 +8,7 @@ export default function Page() {
           Welcome
         </h1>
         <p className="text-sm text-muted-foreground">
-          Sign in with email &amp; password powered by{" "}
+          Sign in or create an account with email &amp; password powered by{" "}
           <span className="font-semibold text-foreground">@convex-dev/better-auth</span>
         </p>
       </div>
