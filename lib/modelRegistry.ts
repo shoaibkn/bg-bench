@@ -1,4 +1,4 @@
-export type ModelTier = "fal" | "replicate" | "bria_direct" | "photoroom" | "gemini" | "openai" | "flux"
+export type ModelTier = "fal" | "replicate" | "bria_direct" | "photoroom" | "gemini" | "openai" | "flux" | "grok"
 export type ShadowMode = "preserve" | "generate" | "none"
 export type ModelCategory = "cutout" | "studio"
 
@@ -6,7 +6,8 @@ export type OpenAiModel = "gpt-image-1-mini" | "gpt-image-1.5" | "gpt-image-2"
 export type OpenAiQuality = "low" | "medium" | "high"
 export type OpenAiSize = "1024x1024" | "1792x1024" | "1024x1792" | "512x512"
 
-export type FluxModel = "flux-pro-1.1-ultra" | "flux-pro-1.1" | "flux-dev" | "flux-schnell"
+export type FluxModel = "flux-pro-1.0-fill" | "flux-pro-1.1" | "flux-pro-1.1-ultra" | "flux-dev"
+export type GrokResolution = "1k" | "2k"
 
 export const DEFAULT_PACKSHOT_PROMPT =
   `You are performing a precise, surgical background-replacement edit on a product photograph. Follow every instruction exactly. This is NOT a creative reinterpretation — treat the product as a locked, untouchable layer and only modify the background.
@@ -67,11 +68,11 @@ export const OPENAI_SUB_MODELS: Record<OpenAiModel, { name: string; cost: number
   "gpt-image-2": { name: "OpenAI GPT Image 2", cost: 0.060 },
 }
 
-export const FLUX_SUB_MODELS: Record<FluxModel, { name: string; endpoint: string; cost: number }> = {
-  "flux-pro-1.1-ultra": { name: "FLUX 1.1 Pro Ultra", endpoint: "fal-ai/flux-pro/v1.1-ultra", cost: 0.060 },
-  "flux-pro-1.1": { name: "FLUX 1.1 Pro", endpoint: "fal-ai/flux-pro/v1.1", cost: 0.040 },
-  "flux-dev": { name: "FLUX Dev Image-to-Image", endpoint: "fal-ai/flux/dev/image-to-image", cost: 0.025 },
-  "flux-schnell": { name: "FLUX Schnell", endpoint: "fal-ai/flux/schnell", cost: 0.003 },
+export const FLUX_SUB_MODELS: Record<FluxModel, { name: string; endpoint: string; cost: number; isFill?: boolean }> = {
+  "flux-pro-1.0-fill": { name: "Direct BFL FLUX Inpainting (Product Preservation)", endpoint: "flux-pro-1.0-fill", cost: 0.050, isFill: true },
+  "flux-pro-1.1": { name: "Direct BFL FLUX 1.1 Pro", endpoint: "flux-pro-1.1", cost: 0.040 },
+  "flux-pro-1.1-ultra": { name: "Direct BFL FLUX 1.1 Pro Ultra", endpoint: "flux-pro-1.1-ultra", cost: 0.060 },
+  "flux-dev": { name: "Direct BFL FLUX Dev", endpoint: "flux-dev", cost: 0.025 },
 }
 
 export const MODEL_REGISTRY: Record<ModelTier, ModelInfo> = {
@@ -136,21 +137,31 @@ export const MODEL_REGISTRY: Record<ModelTier, ModelInfo> = {
     description: "OpenAI GPT Image generative AI studio background replacement & product relighting.",
   },
   flux: {
-    id: "flux-pro-1.1",
-    name: "Black Forest Labs FLUX Studio AI",
+    id: "flux-pro-1.0-fill",
+    name: "Direct Black Forest Labs FLUX AI",
     tier: "flux",
     provider: "flux",
     category: "studio",
-    costPerImage: 0.04,
+    costPerImage: 0.05,
     supportedShadowModes: ["generate", "none"],
-    description: "Black Forest Labs FLUX generative AI studio background replacement & packshot relighting.",
+    description: "Official Direct Black Forest Labs FLUX Inpainting API (api.bfl.ai) product preservation & packshot relighting.",
+  },
+  grok: {
+    id: "xai/grok-imagine-image/edit",
+    name: "xAI Grok Imagine Image Edit",
+    tier: "grok",
+    provider: "grok",
+    category: "studio",
+    costPerImage: 0.022,
+    supportedShadowModes: ["generate", "none"],
+    description: "xAI Grok Imagine Image Edit via Fal.ai for AI studio background replacement.",
   },
 }
 
 export function getModelInfo(
   tier: ModelTier = "bria_direct",
   openAiModel: OpenAiModel = "gpt-image-2",
-  fluxModel: FluxModel = "flux-pro-1.1"
+  fluxModel: FluxModel = "flux-pro-1.0-fill"
 ): ModelInfo {
   const base = MODEL_REGISTRY[tier] || MODEL_REGISTRY.bria_direct
   if (tier === "openai") {
@@ -163,7 +174,7 @@ export function getModelInfo(
     }
   }
   if (tier === "flux") {
-    const sub = FLUX_SUB_MODELS[fluxModel] || FLUX_SUB_MODELS["flux-pro-1.1"]
+    const sub = FLUX_SUB_MODELS[fluxModel] || FLUX_SUB_MODELS["flux-pro-1.0-fill"]
     return {
       ...base,
       id: fluxModel,
@@ -177,7 +188,7 @@ export function getModelInfo(
 export function estimateJobCost(
   tier: ModelTier = "bria_direct",
   openAiModel: OpenAiModel = "gpt-image-2",
-  fluxModel: FluxModel = "flux-pro-1.1"
+  fluxModel: FluxModel = "flux-pro-1.0-fill"
 ): number {
   return getModelInfo(tier, openAiModel, fluxModel).costPerImage
 }

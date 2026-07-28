@@ -27,6 +27,7 @@ import {
   OpenAiQuality,
   OpenAiSize,
   FluxModel,
+  GrokResolution,
   getModelInfo,
   DEFAULT_PACKSHOT_PROMPT,
 } from "@/lib/modelRegistry"
@@ -47,7 +48,8 @@ export function ConvexFileUpload() {
   const [openAiModel, setOpenAiModel] = React.useState<OpenAiModel>("gpt-image-2")
   const [openAiQuality, setOpenAiQuality] = React.useState<OpenAiQuality>("medium")
   const [openAiSize, setOpenAiSize] = React.useState<OpenAiSize>("1024x1024")
-  const [fluxModel, setFluxModel] = React.useState<FluxModel>("flux-pro-1.1")
+  const [fluxModel, setFluxModel] = React.useState<FluxModel>("flux-pro-1.0-fill")
+  const [grokResolution, setGrokResolution] = React.useState<GrokResolution>("1k")
   const [backgroundColor, setBackgroundColor] = React.useState<string>("#FFFFFF")
   const [prompt, setPrompt] = React.useState<string>(DEFAULT_PACKSHOT_PROMPT)
 
@@ -164,6 +166,7 @@ export function ConvexFileUpload() {
       formData.append("openAiQuality", openAiQuality)
       formData.append("openAiSize", openAiSize)
       formData.append("fluxModel", fluxModel)
+      formData.append("grokResolution", grokResolution)
       formData.append("prompt", prompt)
       formData.append("backgroundColor", backgroundColor)
       formData.append("targetWidth", targetWidth.toString())
@@ -387,6 +390,8 @@ export function ConvexFileUpload() {
         onChangeOpenAiSize={setOpenAiSize}
         fluxModel={fluxModel}
         onChangeFluxModel={setFluxModel}
+        grokResolution={grokResolution}
+        onChangeGrokResolution={setGrokResolution}
         prompt={prompt}
         onChangePrompt={setPrompt}
         onResetPrompt={handleResetPrompt}

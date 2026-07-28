@@ -8,6 +8,7 @@ import {
   OpenAiQuality,
   OpenAiSize,
   FluxModel,
+  GrokResolution,
   MODEL_REGISTRY,
   getModelInfo,
   DEFAULT_PACKSHOT_PROMPT,
@@ -29,6 +30,8 @@ interface BgRemovalPanelProps {
   onChangeOpenAiSize: (size: OpenAiSize) => void
   fluxModel: FluxModel
   onChangeFluxModel: (model: FluxModel) => void
+  grokResolution: GrokResolution
+  onChangeGrokResolution: (res: GrokResolution) => void
   prompt: string
   onChangePrompt: (prompt: string) => void
   onResetPrompt: () => void
@@ -60,6 +63,8 @@ export function BgRemovalPanel({
   onChangeOpenAiSize,
   fluxModel,
   onChangeFluxModel,
+  grokResolution,
+  onChangeGrokResolution,
   prompt,
   onChangePrompt,
   onResetPrompt,
@@ -89,11 +94,10 @@ export function BgRemovalPanel({
 
   const handleSelectOpenAiSize = (size: OpenAiSize) => {
     onChangeOpenAiSize(size)
-    const [wStr, hStr] = size.split("x")
-    const w = parseInt(wStr, 10) || 1024
-    const h = parseInt(hStr, 10) || 1024
-    onChangeTargetWidth(w)
-    onChangeTargetHeight(h)
+  }
+
+  const handleSelectGrokResolution = (res: GrokResolution) => {
+    onChangeGrokResolution(res)
   }
 
   return (
@@ -113,10 +117,11 @@ export function BgRemovalPanel({
               <option value="bria_direct">Direct Bria AI (RMBG 2.0) — $0.018</option>
             </optgroup>
             <optgroup label="AI Studio Relighting">
+              <option value="grok">xAI Grok Imagine Image Edit — $0.022</option>
               <option value="photoroom">Photoroom Studio API — $0.100</option>
               <option value="gemini">Google Gemini 2.5 Studio AI — $0.060</option>
               <option value="openai">OpenAI GPT Image Studio AI</option>
-              <option value="flux">Black Forest Labs FLUX Studio AI</option>
+              <option value="flux">Direct Black Forest Labs FLUX AI</option>
             </optgroup>
           </select>
         </div>
@@ -146,10 +151,25 @@ export function BgRemovalPanel({
               onChange={(e) => onChangeFluxModel(e.target.value as FluxModel)}
               className="h-7 rounded border bg-background px-1 text-xs font-medium"
             >
-              <option value="flux-pro-1.1-ultra">FLUX 1.1 Pro Ultra — $0.060</option>
+              <option value="flux-pro-1.0-fill">FLUX Inpainting (Product Preservation) — $0.050</option>
               <option value="flux-pro-1.1">FLUX 1.1 Pro — $0.040</option>
-              <option value="flux-dev">FLUX Dev Image-to-Image — $0.025</option>
-              <option value="flux-schnell">FLUX Schnell — $0.003</option>
+              <option value="flux-pro-1.1-ultra">FLUX 1.1 Pro Ultra — $0.060</option>
+              <option value="flux-dev">FLUX Dev — $0.025</option>
+            </select>
+          </div>
+        )}
+
+        {/* Grok AI Resolution Dropdown */}
+        {selectedTier === "grok" && (
+          <div className="flex items-center gap-1">
+            <span className="font-medium text-muted-foreground">AI Res:</span>
+            <select
+              value={grokResolution}
+              onChange={(e) => handleSelectGrokResolution(e.target.value as GrokResolution)}
+              className="h-7 rounded border bg-background px-1 text-xs font-medium"
+            >
+              <option value="1k">1k (1024 × 1024) — $0.022</option>
+              <option value="2k">2k (2048 × 2048) — $0.022</option>
             </select>
           </div>
         )}
@@ -173,7 +193,7 @@ export function BgRemovalPanel({
         {/* OpenAI Resolution Dropdown */}
         {selectedTier === "openai" && (
           <div className="flex items-center gap-1">
-            <span className="font-medium text-muted-foreground">Resolution:</span>
+            <span className="font-medium text-muted-foreground">AI Res:</span>
             <select
               value={openAiSize}
               onChange={(e) => handleSelectOpenAiSize(e.target.value as OpenAiSize)}

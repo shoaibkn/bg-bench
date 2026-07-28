@@ -7,6 +7,7 @@ import {
   OpenAiQuality,
   OpenAiSize,
   FluxModel,
+  GrokResolution,
   FLUX_SUB_MODELS,
   DEFAULT_PACKSHOT_PROMPT,
   getModelInfo,
@@ -501,24 +502,22 @@ async function callGeminiStudioPackshot(imageBuffer: Buffer, prompt?: string): P
 }
 
 /**
- * Call Black Forest Labs FLUX Studio AI API for Studio AI Packshots
+ * Call xAI Grok Imagine Image Edit API via Fal.ai for Studio AI Packshots
  */
-async function callFluxStudioPackshot(
+async function callGrokStudioPackshot(
   imageBuffer: Buffer,
   prompt?: string,
-  fluxModel: FluxModel = "flux-pro-1.1"
+  resolution: GrokResolution = "1k"
 ): Promise<Buffer> {
   const apiKey = process.env.FAL_KEY
   if (!apiKey) {
     throw new Error("MISSING_API_KEY: FAL_KEY is not configured in .env.local")
   }
 
-  const subModel = FLUX_SUB_MODELS[fluxModel] || FLUX_SUB_MODELS["flux-pro-1.1"]
   const finalPrompt = prompt || DEFAULT_PACKSHOT_PROMPT
-
   const base64DataUrl = `data:image/jpeg;base64,${imageBuffer.toString("base64")}`
 
-  const response = await fetch(`https://fal.run/${subModel.endpoint}`, {
+  const response = await fetch("https://fal.run/xai/grok-imagine-image/edit", {
     method: "POST",
     headers: {
       Authorization: `Key ${apiKey}`,
@@ -527,28 +526,149 @@ async function callFluxStudioPackshot(
     body: JSON.stringify({
       prompt: finalPrompt,
       image_url: base64DataUrl,
+      resolution,
     }),
   })
 
   if (!response.ok) {
     const errText = await response.text()
-    throw new Error(`FLUX API error (${response.status}): ${errText}`)
+    throw new Error(`xAI Grok API error (${response.status}): ${errText}`)
   }
 
   const json = await response.json()
   const outputUrl = json.images?.[0]?.url || json.image?.url || json.output?.url
 
   if (!outputUrl) {
-    throw new Error("FLUX API returned no output image URL")
+    throw new Error("xAI Grok API returned no output image URL")
   }
 
   const imgResp = await fetch(outputUrl)
   if (!imgResp.ok) {
-    throw new Error(`Failed to download image from FLUX output URL: ${outputUrl}`)
+    throw new Error(`Failed to download image from Grok output URL: ${outputUrl}`)
   }
 
   const arrayBuf = await imgResp.arrayBuffer()
   return Buffer.from(arrayBuf)
+}
+
+/**
+ * Call Direct Black Forest Labs API (api.bfl.ai) for Studio AI Packshots & Inpainting
+ */
+async function callBflDirectStudioPackshot(
+  imageBuffer: Buffer,
+  prompt?: string,
+  fluxModel: FluxModel = "flux-pro-1.0-fill",
+  imageUrl?: string
+): Promise<Buffer> {
+  const apiKey = process.env.BFL_API_KEY
+  if (!apiKey || apiKey === "your_bfl_api_key_here") {
+    throw new Error("MISSING_API_KEY: BFL_API_KEY is not configured in .env.local")
+  }
+
+  const subModel = FLUX_SUB_MODELS[fluxModel] || FLUX_SUB_MODELS["flux-pro-1.0-fill"]
+  const finalPrompt = prompt || DEFAULT_PACKSHOT_PROMPT
+
+  let requestBody: any = {
+    prompt: finalPrompt,
+    output_format: "jpeg",
+  }
+
+  if (subModel.isFill || fluxModel.includes("fill")) {
+    let transparentPngBuffer: Buffer
+    const isCutout = await isIsolatedCutout(imageBuffer)
+
+    if (isCutout) {
+      transparentPngBuffer = imageBuffer
+    } else {
+      if (process.env.FAL_KEY) {
+        transparentPngBuffer = await callFalBgRemoval(imageBuffer, imageUrl)
+      } else if (process.env.BRIA_API_KEY) {
+        transparentPngBuffer = await callDirectBriaBgRemoval(imageBuffer, imageUrl)
+      } else {
+        transparentPngBuffer = imageBuffer
+      }
+    }
+
+    const base64DataUrl = `data:image/png;base64,${transparentPngBuffer.toString("base64")}`
+    requestBody.image = base64DataUrl
+  } else {
+    const base64DataUrl = `data:image/jpeg;base64,${imageBuffer.toString("base64")}`
+    requestBody.image_prompt = base64DataUrl
+    requestBody.prompt_strength = 0.85
+  }
+
+  const submitResp = await fetch(`https://api.bfl.ai/v1/${subModel.endpoint}`, {
+    method: "POST",
+    headers: {
+      "x-key": apiKey,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(requestBody),
+  })
+
+  if (!submitResp.ok) {
+    const errText = await submitResp.text()
+    if (submitResp.status === 401 || submitResp.status === 422) {
+      throw new Error("MISSING_API_KEY: Invalid BFL_API_KEY provided in .env.local")
+    }
+    throw new Error(`Direct BFL API error (${submitResp.status}): ${errText}`)
+  }
+
+  const submitJson = await submitResp.json()
+  const taskId = submitJson.id || submitJson.task_id
+  const pollUrl = submitJson.polling_url || (taskId ? `https://api.bfl.ai/v1/get_result?id=${taskId}` : undefined)
+
+  if (!pollUrl) {
+    throw new Error("Direct BFL API returned no task ID or polling URL")
+  }
+
+  const maxAttempts = 30
+  let notFoundRetries = 0
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+
+    const pollResp = await fetch(pollUrl, {
+      method: "GET",
+      headers: {
+        "x-key": apiKey,
+      },
+    })
+
+    if (!pollResp.ok) {
+      const pollErrText = await pollResp.text()
+      if (pollResp.status === 404 && pollErrText.includes("Task not found") && notFoundRetries < 5) {
+        notFoundRetries++
+        console.warn(`BFL task pending propagation (${notFoundRetries}/5)...`)
+        continue
+      }
+      throw new Error(`Direct BFL polling error (${pollResp.status}): ${pollErrText}`)
+    }
+
+    const pollJson = await pollResp.json()
+    const status = pollJson.status?.toUpperCase()
+
+    if (status === "READY" || status === "COMPLETED") {
+      const sampleUrl = pollJson.result?.sample || pollJson.sample_url || pollJson.result?.sample_url
+      if (!sampleUrl) {
+        throw new Error("Direct BFL task completed but returned no result image URL")
+      }
+
+      const imgResp = await fetch(sampleUrl)
+      if (!imgResp.ok) {
+        throw new Error(`Failed to download image from BFL output URL: ${sampleUrl}`)
+      }
+
+      const arrayBuf = await imgResp.arrayBuffer()
+      return Buffer.from(arrayBuf)
+    }
+
+    if (status === "FAILED" || status === "ERROR") {
+      throw new Error(`Direct BFL generation failed: ${pollJson.error || pollJson.details || "Unknown error"}`)
+    }
+  }
+
+  throw new Error("Direct BFL generation timed out after 30 seconds")
 }
 
 export async function POST(req: NextRequest) {
@@ -561,7 +681,8 @@ export async function POST(req: NextRequest) {
     const openAiModel = ((formData.get("openAiModel") as string) || "gpt-image-2") as OpenAiModel
     const openAiQuality = ((formData.get("openAiQuality") as string) || "medium") as OpenAiQuality
     const openAiSize = ((formData.get("openAiSize") as string) || "1024x1024") as OpenAiSize
-    const fluxModel = ((formData.get("fluxModel") as string) || "flux-pro-1.1") as FluxModel
+    const fluxModel = ((formData.get("fluxModel") as string) || "flux-pro-1.0-fill") as FluxModel
+    const grokResolution = ((formData.get("grokResolution") as string) || "1k") as GrokResolution
     const customPrompt = (formData.get("prompt") as string) || undefined
     const backgroundColor = (formData.get("backgroundColor") as string) || "#FFFFFF"
     const targetWidth = parseInt(formData.get("targetWidth") as string, 10) || 1920
@@ -589,7 +710,9 @@ export async function POST(req: NextRequest) {
     } else if (selectedTier === "gemini") {
       transparentProductBuffer = await callGeminiStudioPackshot(rawBuffer, customPrompt)
     } else if (selectedTier === "flux") {
-      transparentProductBuffer = await callFluxStudioPackshot(rawBuffer, customPrompt, fluxModel)
+      transparentProductBuffer = await callBflDirectStudioPackshot(rawBuffer, customPrompt, fluxModel, imageUrl)
+    } else if (selectedTier === "grok") {
+      transparentProductBuffer = await callGrokStudioPackshot(rawBuffer, customPrompt, grokResolution)
     } else {
       // Default to Direct Bria AI
       if (!process.env.BRIA_API_KEY) {
@@ -608,7 +731,7 @@ export async function POST(req: NextRequest) {
       transparentProductBuffer = await stripShadowForPureCutout(transparentProductBuffer)
     }
 
-    // 3. Sharp Resizing Engine
+    // 3. Sharp Resizing Engine (applies post-processing target dimensions & PPI to all AI outputs)
     const sharpFit = fitStrategy === "stretch" ? "fill" : (fitStrategy as "contain" | "cover" | "fill")
 
     const resizedProductBuffer = await sharp(transparentProductBuffer)
