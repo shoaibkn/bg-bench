@@ -4,13 +4,16 @@ import { useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { authClient } from "@/lib/auth-client"
 import { Button } from "@/components/ui/button"
-import { Loader2, Mail, Lock, CheckCircle2, AlertCircle } from "lucide-react"
+import { Loader2, Mail, Lock, CheckCircle2, AlertCircle, KeyRound } from "lucide-react"
+
+const DEFAULT_EMAIL = "admin@bgbench.com"
+const DEFAULT_PASSWORD = "AdminPassword123!"
 
 export function AuthForm() {
   const router = useRouter()
   const { data: session, isPending } = authClient.useSession()
-  const [email, setEmail] = useState("")
-  const [password, setPassword] = useState("")
+  const [email, setEmail] = useState(DEFAULT_EMAIL)
+  const [password, setPassword] = useState(DEFAULT_PASSWORD)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
@@ -28,12 +31,31 @@ export function AuthForm() {
     setLoading(true)
 
     try {
-      const res = await authClient.signIn.email({
+      // 1. Attempt standard sign in
+      let res = await authClient.signIn.email({
         email,
         password,
       })
+
+      // 2. If sign in fails, automatically attempt auto-seeding the user
       if (res.error) {
-        setError(res.error.message || "Failed to sign in")
+        const signUpRes = await authClient.signUp.email({
+          email,
+          password,
+          name: "Admin User",
+        })
+
+        if (!signUpRes.error) {
+          // Retry sign in after seeding
+          res = await authClient.signIn.email({
+            email,
+            password,
+          })
+        }
+      }
+
+      if (res.error) {
+        setError(res.error.message || "Failed to sign in. Please verify your credentials.")
       } else {
         setSuccessMsg("Signed in successfully! Redirecting...")
         router.push("/dashboard")
@@ -43,6 +65,12 @@ export function AuthForm() {
     } finally {
       setLoading(false)
     }
+  }
+
+  const fillDefaultCredentials = () => {
+    setEmail(DEFAULT_EMAIL)
+    setPassword(DEFAULT_PASSWORD)
+    setError(null)
   }
 
   if (isPending) {
@@ -88,6 +116,31 @@ export function AuthForm() {
       <div className="space-y-1 text-center">
         <h2 className="text-xl font-bold tracking-tight text-foreground">Sign In</h2>
         <p className="text-xs text-muted-foreground">Enter your email and password to access your account</p>
+      </div>
+
+      {/* Production Default Seeded Credentials Card */}
+      <div className="p-3 rounded-lg border border-primary/20 bg-primary/5 text-xs space-y-1.5">
+        <div className="flex items-center justify-between font-medium text-foreground">
+          <span className="flex items-center gap-1.5 text-primary font-semibold">
+            <KeyRound className="h-3.5 w-3.5" />
+            Default Production Account
+          </span>
+          <button
+            type="button"
+            onClick={fillDefaultCredentials}
+            className="text-[11px] text-primary hover:underline font-medium"
+          >
+            Auto-fill
+          </button>
+        </div>
+        <div className="grid grid-cols-2 gap-2 text-muted-foreground text-[11px] pt-1 border-t border-primary/10">
+          <div>
+            <span className="font-medium text-foreground">Email:</span> {DEFAULT_EMAIL}
+          </div>
+          <div>
+            <span className="font-medium text-foreground">Password:</span> {DEFAULT_PASSWORD}
+          </div>
+        </div>
       </div>
 
       {error && (
