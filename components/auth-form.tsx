@@ -1,19 +1,25 @@
 "use client"
 
-import { useState } from "react"
+import { useState, useEffect } from "react"
+import { useRouter } from "next/navigation"
 import { authClient } from "@/lib/auth-client"
 import { Button } from "@/components/ui/button"
-import { Loader2, Mail, Lock, User, LogOut, CheckCircle2, AlertCircle } from "lucide-react"
+import { Loader2, Mail, Lock, CheckCircle2, AlertCircle } from "lucide-react"
 
 export function AuthForm() {
+  const router = useRouter()
   const { data: session, isPending } = authClient.useSession()
-  const [mode, setMode] = useState<"signin" | "signup">("signin")
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
-  const [name, setName] = useState("")
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!isPending && session?.user) {
+      router.push("/dashboard")
+    }
+  }, [session, isPending, router])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -22,39 +28,18 @@ export function AuthForm() {
     setLoading(true)
 
     try {
-      if (mode === "signup") {
-        const res = await authClient.signUp.email({
-          email,
-          password,
-          name,
-        })
-        if (res.error) {
-          setError(res.error.message || "Failed to sign up")
-        } else {
-          setSuccessMsg("Account created successfully!")
-        }
+      const res = await authClient.signIn.email({
+        email,
+        password,
+      })
+      if (res.error) {
+        setError(res.error.message || "Failed to sign in")
       } else {
-        const res = await authClient.signIn.email({
-          email,
-          password,
-        })
-        if (res.error) {
-          setError(res.error.message || "Failed to sign in")
-        } else {
-          setSuccessMsg("Signed in successfully!")
-        }
+        setSuccessMsg("Signed in successfully! Redirecting...")
+        router.push("/dashboard")
       }
     } catch (err: any) {
       setError(err.message || "An unexpected error occurred")
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const handleSignOut = async () => {
-    setLoading(true)
-    try {
-      await authClient.signOut()
     } finally {
       setLoading(false)
     }
@@ -71,30 +56,27 @@ export function AuthForm() {
 
   if (session?.user) {
     return (
-      <div className="w-full max-w-md p-6 rounded-xl border border-border bg-card shadow-sm space-y-4">
-        <div className="flex items-center gap-3 border-b border-border pb-4">
-          <div className="h-10 w-10 rounded-full bg-primary/10 text-primary flex items-center justify-center font-semibold text-lg">
+      <div className="w-full max-w-md p-6 rounded-xl border border-border bg-card shadow-sm space-y-4 text-center">
+        <div className="flex items-center justify-center gap-3 pb-2">
+          <div className="h-12 w-12 rounded-full bg-primary/10 text-primary flex items-center justify-center font-semibold text-xl">
             {session.user.name?.[0]?.toUpperCase() || session.user.email?.[0]?.toUpperCase() || "U"}
           </div>
-          <div>
-            <h3 className="font-semibold text-foreground">{session.user.name || "Authenticated User"}</h3>
-            <p className="text-xs text-muted-foreground">{session.user.email}</p>
-          </div>
         </div>
-        <div className="flex justify-between items-center pt-2">
+        <div>
+          <h3 className="font-semibold text-foreground">{session.user.name || "Authenticated User"}</h3>
+          <p className="text-xs text-muted-foreground">{session.user.email}</p>
+        </div>
+        <div className="pt-2 flex flex-col items-center gap-3">
           <div className="flex items-center gap-1.5 text-xs text-emerald-500 font-medium">
             <CheckCircle2 className="h-4 w-4" />
-            Signed In
+            Signed in — Redirecting to Dashboard...
           </div>
           <Button
-            variant="outline"
             size="sm"
-            onClick={handleSignOut}
-            disabled={loading}
-            className="flex items-center gap-1.5"
+            onClick={() => router.push("/dashboard")}
+            className="w-full"
           >
-            {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <LogOut className="h-3.5 w-3.5" />}
-            Sign Out
+            Go to Dashboard
           </Button>
         </div>
       </div>
@@ -103,35 +85,9 @@ export function AuthForm() {
 
   return (
     <div className="w-full max-w-md rounded-xl border border-border bg-card shadow-lg p-6 space-y-6">
-      <div className="flex border-b border-border">
-        <button
-          type="button"
-          onClick={() => {
-            setMode("signin")
-            setError(null)
-          }}
-          className={`flex-1 pb-3 text-sm font-medium transition-colors border-b-2 ${
-            mode === "signin"
-              ? "border-primary text-primary"
-              : "border-transparent text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          Sign In
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setMode("signup")
-            setError(null)
-          }}
-          className={`flex-1 pb-3 text-sm font-medium transition-colors border-b-2 ${
-            mode === "signup"
-              ? "border-primary text-primary"
-              : "border-transparent text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          Create Account
-        </button>
+      <div className="space-y-1 text-center">
+        <h2 className="text-xl font-bold tracking-tight text-foreground">Sign In</h2>
+        <p className="text-xs text-muted-foreground">Enter your email and password to access your account</p>
       </div>
 
       {error && (
@@ -149,23 +105,6 @@ export function AuthForm() {
       )}
 
       <form onSubmit={handleSubmit} className="space-y-4">
-        {mode === "signup" && (
-          <div className="space-y-1">
-            <label className="text-xs font-medium text-foreground">Full Name</label>
-            <div className="relative">
-              <User className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-              <input
-                type="text"
-                placeholder="Jane Doe"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-                className="w-full pl-9 pr-3 py-2 text-sm rounded-md border border-input bg-background focus:outline-none focus:ring-2 focus:ring-ring"
-              />
-            </div>
-          </div>
-        )}
-
         <div className="space-y-1">
           <label className="text-xs font-medium text-foreground">Email Address</label>
           <div className="relative">
@@ -176,7 +115,7 @@ export function AuthForm() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
-              className="w-full pl-9 pr-3 py-2 text-sm rounded-md border border-input bg-background focus:outline-none focus:ring-2 focus:ring-ring"
+              className="w-full pl-9 pr-3 py-2 text-sm rounded-md border border-input bg-background focus:outline-none focus:ring-2 focus:ring-ring text-foreground"
             />
           </div>
         </div>
@@ -192,7 +131,7 @@ export function AuthForm() {
               onChange={(e) => setPassword(e.target.value)}
               required
               minLength={6}
-              className="w-full pl-9 pr-3 py-2 text-sm rounded-md border border-input bg-background focus:outline-none focus:ring-2 focus:ring-ring"
+              className="w-full pl-9 pr-3 py-2 text-sm rounded-md border border-input bg-background focus:outline-none focus:ring-2 focus:ring-ring text-foreground"
             />
           </div>
         </div>
@@ -201,10 +140,8 @@ export function AuthForm() {
           {loading ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin mr-2" />
-              {mode === "signup" ? "Creating Account..." : "Signing In..."}
+              Signing In...
             </>
-          ) : mode === "signup" ? (
-            "Create Account"
           ) : (
             "Sign In"
           )}

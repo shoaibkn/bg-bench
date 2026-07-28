@@ -46,7 +46,7 @@ export const updateResizedResult = mutation({
 export const listUploadedFiles = query({
   args: {},
   handler: async (ctx) => {
-    const docs = await ctx.db.query("uploads").order("desc").take(50)
+    const docs = await ctx.db.query("uploads").order("desc").take(100)
     return await Promise.all(
       docs.map(async (doc) => {
         const url = await ctx.storage.getUrl(doc.storageId)

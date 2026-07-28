@@ -40,9 +40,9 @@ export const listJobs = query({
         .query("bgJobs")
         .filter((q) => q.eq(q.field("uploadId"), args.uploadId))
         .order("desc")
-        .take(20)
+        .take(50)
     } else {
-      jobs = await ctx.db.query("bgJobs").order("desc").take(50)
+      jobs = await ctx.db.query("bgJobs").order("desc").take(100)
     }
 
     return await Promise.all(

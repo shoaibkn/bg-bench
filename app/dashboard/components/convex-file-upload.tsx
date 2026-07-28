@@ -339,7 +339,7 @@ export function ConvexFileUpload() {
       {/* 1. File Upload Dropzone */}
       <FileUpload
         accept="image/*"
-        maxFiles={8}
+        maxFiles={50}
         maxSize={8 * 1024 * 1024}
         onAccept={(acceptedFiles) => setFiles(acceptedFiles)}
         onUpload={onUpload}
@@ -350,7 +350,7 @@ export function ConvexFileUpload() {
           <div className="flex flex-col items-center gap-1">
             <Upload className="size-4 text-muted-foreground" />
             <span className="font-medium text-xs">Drag &amp; drop product images or browse</span>
-            <span className="text-[11px] text-muted-foreground">Up to 8 files, 8MB max per image</span>
+            <span className="text-[11px] text-muted-foreground">Up to 50 files, 8MB max per image</span>
           </div>
           <FileUploadTrigger asChild>
             <Button variant="outline" size="xs" className="mt-2">
