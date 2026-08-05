@@ -3,8 +3,9 @@
 import { useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { authClient } from "@/lib/auth-client"
-import { Button } from "@/components/ui/button"
-import { Loader2, LogOut } from "lucide-react"
+import { Loader2 } from "lucide-react"
+
+import { WorkbenchProvider } from "@/lib/workbenchStore"
 
 export default function DashboardLayout({
   children,
@@ -15,70 +16,30 @@ export default function DashboardLayout({
   const router = useRouter()
 
   useEffect(() => {
-    if (!isPending && !session?.user) {
+    if (!isPending && (!session?.user || session?.user?.emailVerified === false)) {
       router.push("/")
     }
   }, [session, isPending, router])
 
-  const handleSignOut = async () => {
-    await authClient.signOut()
-    router.push("/")
-  }
-
   if (isPending) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background text-muted-foreground">
-        <Loader2 className="h-6 w-6 animate-spin mr-2" />
-        <span className="text-sm">Loading session...</span>
+      <div className="flex min-h-screen flex-col items-center justify-center bg-background text-muted-foreground gap-3">
+        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+        <span className="text-sm font-medium">Authenticating SaaS Session...</span>
       </div>
     )
   }
 
-  if (!session?.user) {
+  if (!session?.user || session?.user?.emailVerified === false) {
     return null
   }
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex flex-col">
-      <header className="sticky top-0 z-50 w-full border-b border-border bg-card/80 backdrop-blur supports-[backdrop-filter]:bg-card/60">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-6">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary text-primary-foreground font-bold text-xs shadow-sm">
-              BG
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-bold tracking-tight text-foreground">
-                BG Bench
-              </span>
-              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary">
-                Dashboard
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <div className="flex h-7 w-7 items-center justify-center rounded-full bg-muted font-medium text-foreground text-xs border border-border">
-                {session.user.name?.[0]?.toUpperCase() || session.user.email?.[0]?.toUpperCase() || "U"}
-              </div>
-              <span className="hidden sm:inline font-medium text-foreground">
-                {session.user.email}
-              </span>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleSignOut}
-              className="h-8 gap-1.5 text-xs font-medium border-border hover:bg-destructive/10 hover:text-destructive hover:border-destructive/30 transition-colors"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Sign Out
-            </Button>
-          </div>
-        </div>
-      </header>
-
-      <div className="flex-1">{children}</div>
-    </div>
+    <WorkbenchProvider>
+      <div className="min-h-screen bg-background text-foreground flex flex-col selection:bg-primary selection:text-primary-foreground">
+        {children}
+      </div>
+    </WorkbenchProvider>
   )
 }
+

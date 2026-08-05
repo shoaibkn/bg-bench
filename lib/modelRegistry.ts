@@ -1,55 +1,33 @@
 export type ModelTier = "fal" | "replicate" | "bria_direct" | "photoroom" | "gemini" | "openai" | "flux" | "grok"
 export type ShadowMode = "preserve" | "generate" | "none"
 export type ModelCategory = "cutout" | "studio"
+export type ProcessingApproach = "deterministic" | "generative"
+
+export function getApproachForTier(tier: ModelTier): ProcessingApproach {
+  const model = MODEL_REGISTRY[tier]
+  return model?.category === "cutout" ? "deterministic" : "generative"
+}
+
+export function getTiersForApproach(approach: ProcessingApproach): ModelTier[] {
+  if (approach === "deterministic") {
+    return ["bria_direct", "fal", "replicate"]
+  }
+  return ["grok", "photoroom", "gemini", "openai", "flux"]
+}
+
+export function getDefaultTierForApproach(approach: ProcessingApproach): ModelTier {
+  return approach === "deterministic" ? "bria_direct" : "photoroom"
+}
 
 export type OpenAiModel = "gpt-image-1-mini" | "gpt-image-1.5" | "gpt-image-2"
 export type OpenAiQuality = "low" | "medium" | "high"
 export type OpenAiSize = "1024x1024" | "1792x1024" | "1024x1792" | "512x512"
 
-export type FluxModel = "flux-pro-1.0-fill" | "flux-pro-1.1" | "flux-pro-1.1-ultra" | "flux-dev"
+export type FluxModel = "flux-kontext-dev" | "flux-pro-1.0-fill" | "flux-pro-1.1" | "flux-pro-1.1-ultra" | "flux-dev"
 export type GrokResolution = "1k" | "2k"
 
-export const DEFAULT_PACKSHOT_PROMPT =
-  `You are performing a precise, surgical background-replacement edit on a product photograph. Follow every instruction exactly. This is NOT a creative reinterpretation — treat the product as a locked, untouchable layer and only modify the background.
-
-=== BACKGROUND ===
-- Replace the entire background with pure flat white: #FFFFFF / RGB(255,255,255).
-- The white must be uniform and seamless across the full canvas — no gradients, no vignetting, no warm/cool color cast, no visible seams or texture in the background.
-- Remove all original background elements completely (props, backdrop material, floor texture, reflections of the environment, other objects) — nothing from the original scene should remain visible.
-
-=== LIGHTING (PRESERVE EXACTLY) ===
-- Keep the exact studio lighting setup as photographed: same light direction, same highlight positions and intensity, same contrast ratio between lit and shadowed areas of the product.
-- Do not relight, do not add rim light, fill light, or any lighting effect not present in the original.
-- Do not change the product's overall brightness, white balance, or color temperature.
-
-=== SHADOWS (PRESERVE EXACTLY) ===
-- Keep the product's original contact shadow (where it meets the surface) and any soft ambient/drop shadow exactly as they appear — same shape, same softness/blur radius, same opacity, same direction.
-- Do not invent a new shadow style (e.g., a generic soft radial "ecommerce" shadow) if that's not what the original had.
-- Do not remove the shadow to create a "floating" look.
-- Do not darken, lighten, sharpen, or blur the shadow beyond its original appearance.
-
-=== PRODUCT — DO NOT MODIFY (STRICT) ===
-The product itself must be pixel-faithful to the original in every respect:
-- Shape, proportions, silhouette, and geometry: unchanged
-- Color, hue, saturation, and tonal values: unchanged
-- Material texture: unchanged — leather grain, fabric weave, knit pattern, mesh, suede nap, rubber sole texture, stitching detail, seams, all preserved at original fidelity
-- Branding and markings: unchanged — logos, embossed marks, printed labels, woven tags, foil stamps, size/care labels must remain exactly as photographed, with no smoothing, redrawing, "cleanup," or reinterpretation
-- Surface imperfections that are part of the actual product (natural leather grain variation, fabric texture irregularities) must NOT be smoothed or AI-enhanced away
-- No repositioning, rotating, resizing, warping, or re-cropping the product within the frame
-- No changes to reflections or specular highlights on the product surface itself (e.g., on patent leather, metal hardware, glossy coatings) beyond what's needed to match if the surrounding light source changes — but since lighting is preserved, these should also remain as-is
-
-=== EDGES ===
-- Keep all edges — including fine details like laces, straps, buckles, perforations, fringe, mesh ventilation holes, zipper teeth — crisp and matched to the original cutout.
-- No halo, no color fringing, no soft/feathered edge bleeding into the white background.
-- No edge "cleanup" that removes fine stray details (loose threads, lace tips) that were genuinely part of the product photo.
-
-=== WHAT TO OUTPUT ===
-- Same framing, same crop, same aspect ratio as the input image.
-- Same product position and scale within the frame.
-- Background: pure #FFFFFF only.
-- Everything else about the product: byte-for-byte faithful in appearance to the source photo.
-
-Think of this as what a professional retoucher would do with a pen-tool background knockout in Photoshop — not a re-render. If you are uncertain whether a detail should be preserved, preserve it exactly as-is rather than "improving" it.`
+import { DEFAULT_PACKSHOT_PROMPT } from "./appDefaultPrompts"
+export { DEFAULT_PACKSHOT_PROMPT }
 
 export interface ModelInfo {
   id: string
@@ -68,7 +46,8 @@ export const OPENAI_SUB_MODELS: Record<OpenAiModel, { name: string; cost: number
   "gpt-image-2": { name: "OpenAI GPT Image 2", cost: 0.060 },
 }
 
-export const FLUX_SUB_MODELS: Record<FluxModel, { name: string; endpoint: string; cost: number; isFill?: boolean }> = {
+export const FLUX_SUB_MODELS: Record<FluxModel, { name: string; endpoint: string; cost: number; isFill?: boolean; isRecommended?: boolean; isFal?: boolean }> = {
+  "flux-kontext-dev": { name: "⭐ Fal.ai FLUX Kontext Dev (Recommended)", endpoint: "fal-ai/flux-kontext/dev", cost: 0.025, isRecommended: true, isFal: true, isFill: true },
   "flux-pro-1.0-fill": { name: "Direct BFL FLUX Inpainting (Product Preservation)", endpoint: "flux-pro-1.0-fill", cost: 0.050, isFill: true },
   "flux-pro-1.1": { name: "Direct BFL FLUX 1.1 Pro", endpoint: "flux-pro-1.1", cost: 0.040 },
   "flux-pro-1.1-ultra": { name: "Direct BFL FLUX 1.1 Pro Ultra", endpoint: "flux-pro-1.1-ultra", cost: 0.060 },
@@ -161,7 +140,7 @@ export const MODEL_REGISTRY: Record<ModelTier, ModelInfo> = {
 export function getModelInfo(
   tier: ModelTier = "bria_direct",
   openAiModel: OpenAiModel = "gpt-image-2",
-  fluxModel: FluxModel = "flux-pro-1.0-fill"
+  fluxModel: FluxModel = "flux-kontext-dev"
 ): ModelInfo {
   const base = MODEL_REGISTRY[tier] || MODEL_REGISTRY.bria_direct
   if (tier === "openai") {
@@ -174,7 +153,7 @@ export function getModelInfo(
     }
   }
   if (tier === "flux") {
-    const sub = FLUX_SUB_MODELS[fluxModel] || FLUX_SUB_MODELS["flux-pro-1.0-fill"]
+    const sub = FLUX_SUB_MODELS[fluxModel] || FLUX_SUB_MODELS["flux-kontext-dev"]
     return {
       ...base,
       id: fluxModel,
@@ -188,7 +167,7 @@ export function getModelInfo(
 export function estimateJobCost(
   tier: ModelTier = "bria_direct",
   openAiModel: OpenAiModel = "gpt-image-2",
-  fluxModel: FluxModel = "flux-pro-1.0-fill"
+  fluxModel: FluxModel = "flux-kontext-dev"
 ): number {
   return getModelInfo(tier, openAiModel, fluxModel).costPerImage
 }

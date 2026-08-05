@@ -35,6 +35,29 @@ function hexToRgb(hex: string): { r: number; g: number; b: number; alpha: number
 }
 
 /**
+ * Resolves effective key based on user BYOK configuration or SaaS plan mode
+ */
+function getEffectiveKey(
+  userKey: string | undefined,
+  envKey: string | undefined,
+  planMode: string,
+  providerName: string
+): string {
+  if (planMode === "byok") {
+    if (userKey && userKey.trim()) {
+      return userKey.trim()
+    }
+    throw new Error(`MISSING_API_KEY: Please enter your ${providerName} API Key in Settings (BYOK Mode)`)
+  }
+
+  const key = (userKey && userKey.trim()) || envKey
+  if (!key || key.startsWith("your_")) {
+    throw new Error(`MISSING_API_KEY: ${providerName} API Key is not configured in .env.local`)
+  }
+  return key
+}
+
+/**
  * Checks if the image is an isolated product cutout (corners are transparent)
  */
 async function isIsolatedCutout(buffer: Buffer): Promise<boolean> {
@@ -67,9 +90,7 @@ async function isIsolatedCutout(buffer: Buffer): Promise<boolean> {
 }
 
 /**
- * Normalizes preserved continuous alpha matte shadows:
- * Forces shadow region RGB channels (where 0 < alpha < 240) to pure neutral black (0,0,0)
- * while preserving exact continuous opacity (alpha) values.
+ * Normalizes preserved continuous alpha matte shadows
  */
 async function normalizePreservedShadow(transparentBuffer: Buffer): Promise<Buffer> {
   const meta = await sharp(transparentBuffer).metadata()
@@ -98,7 +119,7 @@ async function normalizePreservedShadow(transparentBuffer: Buffer): Promise<Buff
 }
 
 /**
- * Strips soft shadow fringes to produce a pure isolated product cutout
+ * Strips alpha matte shadows for pure hard cutout
  */
 async function stripShadowForPureCutout(transparentBuffer: Buffer): Promise<Buffer> {
   const meta = await sharp(transparentBuffer).metadata()
@@ -112,7 +133,7 @@ async function stripShadowForPureCutout(transparentBuffer: Buffer): Promise<Buff
 
   for (let i = 0; i < width * height; i++) {
     const alpha = rawPixels[i * 4 + 3]
-    if (alpha < 190) {
+    if (alpha > 0 && alpha < 240) {
       rawPixels[i * 4 + 3] = 0
     }
   }
@@ -127,10 +148,10 @@ async function stripShadowForPureCutout(transparentBuffer: Buffer): Promise<Buff
 /**
  * Call Direct Bria AI API for background removal
  */
-async function callDirectBriaBgRemoval(imageBuffer: Buffer, _imageUrl?: string): Promise<Buffer> {
-  const apiKey = process.env.BRIA_API_KEY
+async function callDirectBriaBgRemoval(imageBuffer: Buffer, _imageUrl?: string, customKey?: string): Promise<Buffer> {
+  const apiKey = customKey || process.env.BRIA_API_KEY
   if (!apiKey) {
-    throw new Error("MISSING_API_KEY: BRIA_API_KEY is not configured in .env.local")
+    throw new Error("MISSING_API_KEY: BRIA_API_KEY is not configured")
   }
 
   const blob = new Blob([new Uint8Array(imageBuffer)], { type: "image/jpeg" })
@@ -148,7 +169,7 @@ async function callDirectBriaBgRemoval(imageBuffer: Buffer, _imageUrl?: string):
   if (!response.ok) {
     const errText = await response.text()
     if (response.status === 401) {
-      throw new Error("MISSING_API_KEY: Invalid BRIA_API_KEY provided in .env.local")
+      throw new Error("MISSING_API_KEY: Invalid BRIA_API_KEY provided")
     }
     throw new Error(`Direct Bria AI API error (${response.status}): ${errText}`)
   }
@@ -170,12 +191,12 @@ async function callDirectBriaBgRemoval(imageBuffer: Buffer, _imageUrl?: string):
 }
 
 /**
- * Call Fal.ai API (fal-ai/birefnet) for product cutout background removal
+ * Call Fal.ai API for product cutout background removal
  */
-async function callFalBgRemoval(imageBuffer: Buffer, imageUrl?: string): Promise<Buffer> {
-  const apiKey = process.env.FAL_KEY
+async function callFalBgRemoval(imageBuffer: Buffer, imageUrl?: string, customKey?: string): Promise<Buffer> {
+  const apiKey = customKey || process.env.FAL_KEY
   if (!apiKey) {
-    throw new Error("MISSING_API_KEY: FAL_KEY is not configured in .env.local")
+    throw new Error("MISSING_API_KEY: FAL_KEY is not configured")
   }
 
   const inputUrl = imageUrl || `data:image/jpeg;base64,${imageBuffer.toString("base64")}`
@@ -193,6 +214,9 @@ async function callFalBgRemoval(imageBuffer: Buffer, imageUrl?: string): Promise
 
   if (!response.ok) {
     const errText = await response.text()
+    if (response.status === 401 || response.status === 403) {
+      throw new Error("MISSING_API_KEY: Invalid FAL_KEY provided")
+    }
     throw new Error(`Fal.ai API error (${response.status}): ${errText}`)
   }
 
@@ -215,10 +239,10 @@ async function callFalBgRemoval(imageBuffer: Buffer, imageUrl?: string): Promise
 /**
  * Call Replicate API for background removal
  */
-async function callReplicateBgRemoval(imageBuffer: Buffer, imageUrl?: string): Promise<Buffer> {
-  const apiKey = process.env.REPLICATE_API_TOKEN
+async function callReplicateBgRemoval(imageBuffer: Buffer, imageUrl?: string, customKey?: string): Promise<Buffer> {
+  const apiKey = customKey || process.env.REPLICATE_API_TOKEN
   if (!apiKey) {
-    throw new Error("MISSING_API_KEY: REPLICATE_API_TOKEN is not configured in .env.local")
+    throw new Error("MISSING_API_KEY: REPLICATE_API_TOKEN is not configured")
   }
 
   const inputUrl = imageUrl || `data:image/jpeg;base64,${imageBuffer.toString("base64")}`
@@ -265,10 +289,10 @@ async function callReplicateBgRemoval(imageBuffer: Buffer, imageUrl?: string): P
 /**
  * Call Photoroom Commercial API for background removal
  */
-async function callPhotoroomBgRemoval(imageBuffer: Buffer, imageUrl?: string): Promise<Buffer> {
-  const apiKey = process.env.PHOTOROOM_API_KEY
+async function callPhotoroomBgRemoval(imageBuffer: Buffer, imageUrl?: string, customKey?: string): Promise<Buffer> {
+  const apiKey = customKey || process.env.PHOTOROOM_API_KEY
   if (!apiKey || apiKey === "your_photoroom_api_key_here") {
-    throw new Error("MISSING_API_KEY: PHOTOROOM_API_KEY is not configured in .env.local")
+    throw new Error("MISSING_API_KEY: PHOTOROOM_API_KEY is not configured")
   }
 
   if (imageUrl) {
@@ -313,18 +337,19 @@ async function callPhotoroomBgRemoval(imageBuffer: Buffer, imageUrl?: string): P
 }
 
 /**
- * Call OpenAI GPT Image API for Studio AI Edits with Sub-Model, Quality & Size Selection
+ * Call OpenAI GPT Image API
  */
 async function callOpenAiStudioPackshot(
   imageBuffer: Buffer,
   prompt?: string,
   openAiModel: OpenAiModel = "gpt-image-2",
   openAiQuality: OpenAiQuality = "medium",
-  openAiSize: OpenAiSize = "1024x1024"
+  openAiSize: OpenAiSize = "1024x1024",
+  customKey?: string
 ): Promise<Buffer> {
-  const apiKey = process.env.OPENAI_API_KEY
+  const apiKey = customKey || process.env.OPENAI_API_KEY
   if (!apiKey) {
-    throw new Error("MISSING_API_KEY: OPENAI_API_KEY is not configured in .env.local")
+    throw new Error("MISSING_API_KEY: OPENAI_API_KEY is not configured")
   }
 
   const finalPrompt = prompt || DEFAULT_PACKSHOT_PROMPT
@@ -406,12 +431,12 @@ async function callOpenAiStudioPackshot(
 }
 
 /**
- * Call Google Gemini Image AI API for Studio AI Packshots with Product Preservation
+ * Call Google Gemini Image AI API
  */
-async function callGeminiStudioPackshot(imageBuffer: Buffer, prompt?: string): Promise<Buffer> {
-  const apiKey = process.env.GEMINI_API_KEY
+async function callGeminiStudioPackshot(imageBuffer: Buffer, prompt?: string, customKey?: string): Promise<Buffer> {
+  const apiKey = customKey || process.env.GEMINI_API_KEY
   if (!apiKey) {
-    throw new Error("MISSING_API_KEY: GEMINI_API_KEY is not configured in .env.local")
+    throw new Error("MISSING_API_KEY: GEMINI_API_KEY is not configured")
   }
 
   const finalPrompt = prompt || DEFAULT_PACKSHOT_PROMPT
@@ -485,7 +510,7 @@ async function callGeminiStudioPackshot(imageBuffer: Buffer, prompt?: string): P
   if (!response.ok) {
     const errText = await response.text()
     if (response.status === 429) {
-      throw new Error("MISSING_API_KEY: Google Gemini API quota exceeded. Please check billing or try later.")
+      throw new Error("MISSING_API_KEY: Google Gemini API quota exceeded.")
     }
     throw new Error(`Google Gemini API error (${response.status}): ${errText}`)
   }
@@ -502,16 +527,17 @@ async function callGeminiStudioPackshot(imageBuffer: Buffer, prompt?: string): P
 }
 
 /**
- * Call xAI Grok Imagine Image Edit API via Fal.ai for Studio AI Packshots
+ * Call xAI Grok Imagine Image Edit API via Fal.ai
  */
 async function callGrokStudioPackshot(
   imageBuffer: Buffer,
   prompt?: string,
-  resolution: GrokResolution = "1k"
+  resolution: GrokResolution = "1k",
+  customKey?: string
 ): Promise<Buffer> {
-  const apiKey = process.env.FAL_KEY
+  const apiKey = customKey || process.env.FAL_KEY
   if (!apiKey) {
-    throw new Error("MISSING_API_KEY: FAL_KEY is not configured in .env.local")
+    throw new Error("MISSING_API_KEY: FAL_KEY is not configured")
   }
 
   const finalPrompt = prompt || DEFAULT_PACKSHOT_PROMPT
@@ -552,21 +578,63 @@ async function callGrokStudioPackshot(
 }
 
 /**
- * Call Direct Black Forest Labs API (api.bfl.ai) for Studio AI Packshots & Inpainting
+ * Call Direct Black Forest Labs API for Studio AI Packshots & Inpointing
  */
 async function callBflDirectStudioPackshot(
   imageBuffer: Buffer,
   prompt?: string,
   fluxModel: FluxModel = "flux-pro-1.0-fill",
-  imageUrl?: string
+  imageUrl?: string,
+  customKey?: string,
+  userFalKey?: string,
+  userBriaKey?: string
 ): Promise<Buffer> {
-  const apiKey = process.env.BFL_API_KEY
+  const apiKey = customKey || process.env.BFL_API_KEY
   if (!apiKey || apiKey === "your_bfl_api_key_here") {
-    throw new Error("MISSING_API_KEY: BFL_API_KEY is not configured in .env.local")
+    throw new Error("MISSING_API_KEY: BFL_API_KEY is not configured")
   }
 
-  const subModel = FLUX_SUB_MODELS[fluxModel] || FLUX_SUB_MODELS["flux-pro-1.0-fill"]
+  const subModel = FLUX_SUB_MODELS[fluxModel] || FLUX_SUB_MODELS["flux-kontext-dev"]
   const finalPrompt = prompt || DEFAULT_PACKSHOT_PROMPT
+
+  if (fluxModel === "flux-kontext-dev" || subModel.isFal) {
+    const falApiKey = customKey || userFalKey || process.env.FAL_KEY
+    if (!falApiKey) {
+      throw new Error("MISSING_API_KEY: FAL_KEY is not configured for Fal.ai FLUX Kontext Dev")
+    }
+
+    const inputUrl = imageUrl || `data:image/jpeg;base64,${imageBuffer.toString("base64")}`
+    const response = await fetch("https://fal.run/fal-ai/flux-kontext/dev", {
+      method: "POST",
+      headers: {
+        Authorization: `Key ${falApiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        prompt: finalPrompt,
+        image_url: inputUrl,
+      }),
+    })
+
+    if (!response.ok) {
+      const errText = await response.text()
+      throw new Error(`Fal.ai FLUX Kontext API error (${response.status}): ${errText}`)
+    }
+
+    const json = await response.json()
+    const outputUrl = json.images?.[0]?.url || json.image?.url || json.output?.url || json.result?.url
+    if (!outputUrl) {
+      throw new Error("Fal.ai FLUX Kontext API returned no output image URL")
+    }
+
+    const imgResp = await fetch(outputUrl)
+    if (!imgResp.ok) {
+      throw new Error(`Failed to download image from Fal.ai output URL: ${outputUrl}`)
+    }
+
+    const arrayBuf = await imgResp.arrayBuffer()
+    return Buffer.from(arrayBuf)
+  }
 
   let requestBody: any = {
     prompt: finalPrompt,
@@ -580,10 +648,10 @@ async function callBflDirectStudioPackshot(
     if (isCutout) {
       transparentPngBuffer = imageBuffer
     } else {
-      if (process.env.FAL_KEY) {
-        transparentPngBuffer = await callFalBgRemoval(imageBuffer, imageUrl)
-      } else if (process.env.BRIA_API_KEY) {
-        transparentPngBuffer = await callDirectBriaBgRemoval(imageBuffer, imageUrl)
+      if (userFalKey || process.env.FAL_KEY) {
+        transparentPngBuffer = await callFalBgRemoval(imageBuffer, imageUrl, userFalKey)
+      } else if (userBriaKey || process.env.BRIA_API_KEY) {
+        transparentPngBuffer = await callDirectBriaBgRemoval(imageBuffer, imageUrl, userBriaKey)
       } else {
         transparentPngBuffer = imageBuffer
       }
@@ -609,7 +677,7 @@ async function callBflDirectStudioPackshot(
   if (!submitResp.ok) {
     const errText = await submitResp.text()
     if (submitResp.status === 401 || submitResp.status === 422) {
-      throw new Error("MISSING_API_KEY: Invalid BFL_API_KEY provided in .env.local")
+      throw new Error("MISSING_API_KEY: Invalid BFL_API_KEY provided")
     }
     throw new Error(`Direct BFL API error (${submitResp.status}): ${errText}`)
   }
@@ -622,31 +690,17 @@ async function callBflDirectStudioPackshot(
     throw new Error("Direct BFL API returned no task ID or polling URL")
   }
 
-  const maxAttempts = 30
-  let notFoundRetries = 0
-
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+  for (let attempt = 0; attempt < 30; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 1000))
 
     const pollResp = await fetch(pollUrl, {
-      method: "GET",
-      headers: {
-        "x-key": apiKey,
-      },
+      headers: { "x-key": apiKey },
     })
 
-    if (!pollResp.ok) {
-      const pollErrText = await pollResp.text()
-      if (pollResp.status === 404 && pollErrText.includes("Task not found") && notFoundRetries < 5) {
-        notFoundRetries++
-        console.warn(`BFL task pending propagation (${notFoundRetries}/5)...`)
-        continue
-      }
-      throw new Error(`Direct BFL polling error (${pollResp.status}): ${pollErrText}`)
-    }
+    if (!pollResp.ok) continue
 
     const pollJson = await pollResp.json()
-    const status = pollJson.status?.toUpperCase()
+    const status = (pollJson.status || "").toUpperCase()
 
     if (status === "READY" || status === "COMPLETED") {
       const sampleUrl = pollJson.result?.sample || pollJson.sample_url || pollJson.result?.sample_url
@@ -690,38 +744,53 @@ export async function POST(req: NextRequest) {
     const targetPpi = parseInt(formData.get("targetPpi") as string, 10) || 300
     const fitStrategy = (formData.get("fitStrategy") as string) || "contain"
 
+    // BYOK plan mode & custom keys
+    const planMode = (formData.get("planMode") as string) || "saas"
+    const userFalKey = (formData.get("userFalKey") as string) || undefined
+    const userReplicateToken = (formData.get("userReplicateToken") as string) || undefined
+    const userPhotoroomKey = (formData.get("userPhotoroomKey") as string) || undefined
+    const userBriaKey = (formData.get("userBriaKey") as string) || undefined
+    const userOpenaiKey = (formData.get("userOpenaiKey") as string) || undefined
+    const userGeminiKey = (formData.get("userGeminiKey") as string) || undefined
+    const userBflKey = (formData.get("userBflKey") as string) || undefined
+
     if (!file) {
       return NextResponse.json({ error: "No image file provided" }, { status: 400 })
     }
 
     const rawBuffer = Buffer.from(await file.arrayBuffer())
 
-    // 1. Dispatch to requested Provider Endpoint
+    // 1. Dispatch to requested Provider Endpoint with BYOK key resolution
     let transparentProductBuffer: Buffer
 
     if (selectedTier === "fal") {
-      transparentProductBuffer = await callFalBgRemoval(rawBuffer, imageUrl)
+      const apiKey = getEffectiveKey(userFalKey, process.env.FAL_KEY, planMode, "Fal.ai")
+      transparentProductBuffer = await callFalBgRemoval(rawBuffer, imageUrl, apiKey)
     } else if (selectedTier === "replicate") {
-      transparentProductBuffer = await callReplicateBgRemoval(rawBuffer, imageUrl)
+      const apiKey = getEffectiveKey(userReplicateToken, process.env.REPLICATE_API_TOKEN, planMode, "Replicate")
+      transparentProductBuffer = await callReplicateBgRemoval(rawBuffer, imageUrl, apiKey)
     } else if (selectedTier === "photoroom") {
-      transparentProductBuffer = await callPhotoroomBgRemoval(rawBuffer, imageUrl)
+      const apiKey = getEffectiveKey(userPhotoroomKey, process.env.PHOTOROOM_API_KEY, planMode, "Photoroom")
+      transparentProductBuffer = await callPhotoroomBgRemoval(rawBuffer, imageUrl, apiKey)
     } else if (selectedTier === "openai") {
-      transparentProductBuffer = await callOpenAiStudioPackshot(rawBuffer, customPrompt, openAiModel, openAiQuality, openAiSize)
+      const apiKey = getEffectiveKey(userOpenaiKey, process.env.OPENAI_API_KEY, planMode, "OpenAI")
+      transparentProductBuffer = await callOpenAiStudioPackshot(rawBuffer, customPrompt, openAiModel, openAiQuality, openAiSize, apiKey)
     } else if (selectedTier === "gemini") {
-      transparentProductBuffer = await callGeminiStudioPackshot(rawBuffer, customPrompt)
+      const apiKey = getEffectiveKey(userGeminiKey, process.env.GEMINI_API_KEY, planMode, "Google Gemini")
+      transparentProductBuffer = await callGeminiStudioPackshot(rawBuffer, customPrompt, apiKey)
     } else if (selectedTier === "flux") {
-      transparentProductBuffer = await callBflDirectStudioPackshot(rawBuffer, customPrompt, fluxModel, imageUrl)
+      const isFalModel = fluxModel === "flux-kontext-dev"
+      const apiKey = isFalModel
+        ? getEffectiveKey(userFalKey, process.env.FAL_KEY, planMode, "Fal.ai")
+        : getEffectiveKey(userBflKey, process.env.BFL_API_KEY, planMode, "Black Forest Labs")
+      transparentProductBuffer = await callBflDirectStudioPackshot(rawBuffer, customPrompt, fluxModel, imageUrl, apiKey, userFalKey, userBriaKey)
     } else if (selectedTier === "grok") {
-      transparentProductBuffer = await callGrokStudioPackshot(rawBuffer, customPrompt, grokResolution)
+      const apiKey = getEffectiveKey(userFalKey, process.env.FAL_KEY, planMode, "Fal.ai (Grok)")
+      transparentProductBuffer = await callGrokStudioPackshot(rawBuffer, customPrompt, grokResolution, apiKey)
     } else {
       // Default to Direct Bria AI
-      if (!process.env.BRIA_API_KEY) {
-        return NextResponse.json(
-          { error: "MISSING_API_KEY: BRIA_API_KEY is not configured in .env.local" },
-          { status: 400 }
-        )
-      }
-      transparentProductBuffer = await callDirectBriaBgRemoval(rawBuffer, imageUrl)
+      const apiKey = getEffectiveKey(userBriaKey, process.env.BRIA_API_KEY, planMode, "Direct Bria AI")
+      transparentProductBuffer = await callDirectBriaBgRemoval(rawBuffer, imageUrl, apiKey)
     }
 
     // 2. Process Shadow Modes
@@ -731,7 +800,7 @@ export async function POST(req: NextRequest) {
       transparentProductBuffer = await stripShadowForPureCutout(transparentProductBuffer)
     }
 
-    // 3. Sharp Resizing Engine (applies post-processing target dimensions & PPI to all AI outputs)
+    // 3. Sharp Resizing Engine
     const sharpFit = fitStrategy === "stretch" ? "fill" : (fitStrategy as "contain" | "cover" | "fill")
 
     const resizedProductBuffer = await sharp(transparentProductBuffer)
@@ -749,53 +818,43 @@ export async function POST(req: NextRequest) {
     const w = meta.width || targetWidth
     const h = meta.height || targetHeight
 
-    let finalCompositeBuffer: Buffer
-    const isCutout = await isIsolatedCutout(resizedProductBuffer)
-    const modelCategory = getModelInfo(selectedTier, openAiModel, fluxModel).category
+    // 4. Generate & Composite Artificial Contact Shadow if requested
+    let finalOutputBuffer: Buffer
 
-    if (shadowMode === "generate" && modelCategory === "cutout" && isCutout) {
-      // Generate realistic Ground Contact Shadow ONLY for Cutout Extraction Providers (fal, replicate, bria_direct)
-      const contactShadowBuffer = await generateContactShadow(resizedProductBuffer, "Studio")
+    if (shadowMode === "generate") {
+      const shadowPng = await generateContactShadow(resizedProductBuffer)
 
-      finalCompositeBuffer = await compositeContactShadow({
+      const shadowedProduct = await compositeContactShadow({
         productBuffer: resizedProductBuffer,
-        shadowBuffer: contactShadowBuffer,
-        backgroundColor,
+        shadowBuffer: shadowPng,
         width: w,
         height: h,
-        targetPpi,
       })
-    } else {
-      // Composite for Preserved Continuous Shadow, AI Studio Outputs & Pure Cutouts
+
       const bgRgb = hexToRgb(backgroundColor)
-      const solidBackgroundBuffer = await sharp({
-        create: {
-          width: w,
-          height: h,
-          channels: 4,
-          background: bgRgb,
-        },
-      })
+      finalOutputBuffer = await sharp(shadowedProduct)
+        .flatten({ background: bgRgb })
         .png()
         .toBuffer()
-
-      finalCompositeBuffer = await sharp(solidBackgroundBuffer)
-        .composite([{ input: resizedProductBuffer, top: 0, left: 0 }])
-        .withMetadata({ density: targetPpi })
+    } else {
+      const bgRgb = hexToRgb(backgroundColor)
+      finalOutputBuffer = await sharp(resizedProductBuffer)
+        .flatten({ background: bgRgb })
         .png()
         .toBuffer()
     }
 
-    return new NextResponse(new Uint8Array(finalCompositeBuffer), {
+    return new NextResponse(finalOutputBuffer as any, {
+      status: 200,
       headers: {
         "Content-Type": "image/png",
-        "Content-Disposition": `inline; filename="processed-${file.name}"`,
+        "Content-Disposition": 'inline; filename="processed-product.png"',
       },
     })
   } catch (error: any) {
-    console.error("BG Process Route error:", error)
+    console.error("AI Background Processing Error:", error)
     return NextResponse.json(
-      { error: error.message || "Failed to process background removal" },
+      { error: error.message || "An unexpected error occurred during image processing" },
       { status: 500 }
     )
   }

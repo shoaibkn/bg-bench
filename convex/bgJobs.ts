@@ -1,5 +1,7 @@
 import { mutation, query } from "./_generated/server"
 import { v } from "convex/values"
+import { Doc } from "./_generated/dataModel"
+import { authComponent } from "./auth"
 
 export const createJob = mutation({
   args: {
@@ -15,6 +17,27 @@ export const createJob = mutation({
     costEstimate: v.number(),
   },
   handler: async (ctx, args) => {
+    const user = await authComponent.safeGetAuthUser(ctx)
+    const identity = await ctx.auth.getUserIdentity()
+    const userId = user?._id || identity?.subject || identity?.tokenIdentifier
+
+    if (user && user.emailVerified === false) {
+      throw new Error("Email verification required to process jobs")
+    }
+
+    // Discard and delete any older generated images/jobs for this uploadId
+    const existingJobs = await ctx.db
+      .query("bgJobs")
+      .filter((q) => q.eq(q.field("uploadId"), args.uploadId))
+      .collect()
+
+    for (const job of existingJobs) {
+      if (job.resultStorageId) {
+        await ctx.storage.delete(job.resultStorageId).catch(() => {})
+      }
+      await ctx.db.delete(job._id)
+    }
+
     return await ctx.db.insert("bgJobs", {
       uploadId: args.uploadId,
       status: "pending",
@@ -27,6 +50,7 @@ export const createJob = mutation({
       targetPpi: args.targetPpi,
       fitStrategy: args.fitStrategy,
       costEstimate: args.costEstimate,
+      userId,
     })
   },
 })
@@ -34,15 +58,37 @@ export const createJob = mutation({
 export const listJobs = query({
   args: { uploadId: v.optional(v.id("uploads")) },
   handler: async (ctx, args) => {
-    let jobs
+    const user = await authComponent.safeGetAuthUser(ctx)
+    const identity = await ctx.auth.getUserIdentity()
+    const userId = user?._id || identity?.subject || identity?.tokenIdentifier
+    let jobs: Doc<"bgJobs">[] = []
+
+    if (user && user.emailVerified === false) {
+      return []
+    }
+
     if (args.uploadId) {
       jobs = await ctx.db
         .query("bgJobs")
         .filter((q) => q.eq(q.field("uploadId"), args.uploadId))
         .order("desc")
         .take(50)
+    } else if (userId) {
+      jobs = await ctx.db
+        .query("bgJobs")
+        .withIndex("by_userId", (q) => q.eq("userId", userId))
+        .order("desc")
+        .take(100)
+
+      if (jobs.length === 0 && identity?.tokenIdentifier && identity.tokenIdentifier !== userId) {
+        jobs = await ctx.db
+          .query("bgJobs")
+          .withIndex("by_userId", (q) => q.eq("userId", identity.tokenIdentifier))
+          .order("desc")
+          .take(100)
+      }
     } else {
-      jobs = await ctx.db.query("bgJobs").order("desc").take(100)
+      jobs = []
     }
 
     return await Promise.all(

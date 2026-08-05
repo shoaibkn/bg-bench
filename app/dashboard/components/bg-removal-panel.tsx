@@ -9,15 +9,27 @@ import {
   OpenAiSize,
   FluxModel,
   GrokResolution,
+  ProcessingApproach,
   MODEL_REGISTRY,
   getModelInfo,
   DEFAULT_PACKSHOT_PROMPT,
 } from "@/lib/modelRegistry"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Loader2, RotateCcw, AlertTriangle } from "lucide-react"
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import { Loader2, RotateCcw, AlertTriangle, Sparkles, Target, Palette, Star } from "lucide-react"
 
 interface BgRemovalPanelProps {
+  approach: ProcessingApproach
+  onSelectApproach: (approach: ProcessingApproach) => void
   selectedTier: ModelTier
   onSelectTier: (tier: ModelTier) => void
   shadowMode: ShadowMode
@@ -51,6 +63,8 @@ interface BgRemovalPanelProps {
 }
 
 export function BgRemovalPanel({
+  approach,
+  onSelectApproach,
   selectedTier,
   onSelectTier,
   shadowMode,
@@ -83,7 +97,7 @@ export function BgRemovalPanel({
   imageCount,
 }: BgRemovalPanelProps) {
   const modelInfo = getModelInfo(selectedTier, openAiModel, fluxModel)
-  const isCutoutProvider = modelInfo.category === "cutout"
+  const isCutoutProvider = approach === "deterministic"
 
   // Ensure shadowMode is valid for current provider category
   React.useEffect(() => {
@@ -92,124 +106,201 @@ export function BgRemovalPanel({
     }
   }, [selectedTier, isCutoutProvider, shadowMode, onChangeShadowMode])
 
-  const handleSelectOpenAiSize = (size: OpenAiSize) => {
-    onChangeOpenAiSize(size)
-  }
-
-  const handleSelectGrokResolution = (res: GrokResolution) => {
-    onChangeGrokResolution(res)
-  }
-
   return (
-    <div className="space-y-3 rounded-md border bg-background p-3 text-xs">
-      <div className="flex flex-wrap items-center gap-3">
-        {/* Provider Select */}
-        <div className="flex items-center gap-1">
-          <span className="font-medium text-muted-foreground">Provider:</span>
-          <select
-            value={selectedTier}
-            onChange={(e) => onSelectTier(e.target.value as ModelTier)}
-            className="h-7 rounded border bg-background px-1 text-xs font-medium"
-          >
-            <optgroup label="Product Cutout Extraction">
-              <option value="fal">Fal.ai (BiRefNet) — $0.005</option>
-              <option value="replicate">Replicate (RMBG) — $0.018</option>
-              <option value="bria_direct">Direct Bria AI (RMBG 2.0) — $0.018</option>
-            </optgroup>
-            <optgroup label="AI Studio Relighting">
-              <option value="grok">xAI Grok Imagine Image Edit — $0.022</option>
-              <option value="photoroom">Photoroom Studio API — $0.100</option>
-              <option value="gemini">Google Gemini 2.5 Studio AI — $0.060</option>
-              <option value="openai">OpenAI GPT Image Studio AI</option>
-              <option value="flux">Direct Black Forest Labs FLUX AI</option>
-            </optgroup>
-          </select>
+    <div className="space-y-4 rounded-xl border bg-card/80 p-4 text-xs shadow-sm">
+      {/* Top-Level Approach Selection Toggle */}
+      <div className="p-3.5 rounded-xl border border-border/80 bg-background/50 space-y-2.5">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
+            <Sparkles className="h-3.5 w-3.5 text-primary" /> Processing Approach Mode
+          </span>
+          <span className="text-[10px] text-muted-foreground font-medium">
+            Choose computer vision extraction vs generative AI studio
+          </span>
         </div>
 
-        {/* OpenAI Sub-Model Dropdown */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => onSelectApproach("deterministic")}
+            className={`p-3 rounded-lg border text-left transition-all ${
+              approach === "deterministic"
+                ? "border-primary bg-primary/10 ring-2 ring-primary/20"
+                : "border-border/60 bg-background/50 hover:border-border"
+            }`}
+          >
+            <div className="flex items-center justify-between pb-1">
+              <span className="font-bold text-xs text-foreground flex items-center gap-1.5">
+                <Target className="h-3.5 w-3.5 text-emerald-500" /> 🎯 Deterministic AI Extraction
+              </span>
+              {approach === "deterministic" && (
+                <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500 text-[9px] font-bold border border-emerald-500/20">
+                  Active
+                </span>
+              )}
+            </div>
+            <p className="text-[10px] text-muted-foreground leading-snug">
+              Computer-vision transparency mask extraction. 0% hallucination, preserves exact product edges & natural shadows.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectApproach("generative")}
+            className={`p-3 rounded-lg border text-left transition-all ${
+              approach === "generative"
+                ? "border-primary bg-primary/10 ring-2 ring-primary/20"
+                : "border-border/60 bg-background/50 hover:border-border"
+            }`}
+          >
+            <div className="flex items-center justify-between pb-1">
+              <span className="font-bold text-xs text-foreground flex items-center gap-1.5">
+                <Palette className="h-3.5 w-3.5 text-purple-500" /> 🎨 Full AI Generative Studio
+              </span>
+              {approach === "generative" && (
+                <span className="px-1.5 py-0.5 rounded-full bg-purple-500/10 text-purple-500 text-[9px] font-bold border border-purple-500/20">
+                  Active
+                </span>
+              )}
+            </div>
+            <p className="text-[10px] text-muted-foreground leading-snug">
+              Prompt-guided background replacement, studio packshot generation, and e-commerce relighting.
+            </p>
+          </button>
+        </div>
+      </div>
+
+      {/* Model Controls Bar */}
+      <div className="flex flex-wrap items-center gap-3 pt-1">
+        {/* Provider Select (shadcn) */}
+        <div className="flex items-center gap-1.5">
+          <span className="font-medium text-muted-foreground">Provider:</span>
+          <Select value={selectedTier} onValueChange={(val) => onSelectTier(val as ModelTier)}>
+            <SelectTrigger className="w-[260px] h-8">
+              <SelectValue placeholder="Select Provider" />
+            </SelectTrigger>
+            <SelectContent>
+              {approach === "deterministic" ? (
+                <SelectGroup>
+                  <SelectLabel>Deterministic Computer Vision Extraction</SelectLabel>
+                  <SelectItem value="bria_direct">Direct Bria AI (RMBG 2.0) — $0.018</SelectItem>
+                  <SelectItem value="fal">Fal.ai (BiRefNet) — $0.005</SelectItem>
+                  <SelectItem value="replicate">Replicate (RMBG) — $0.018</SelectItem>
+                </SelectGroup>
+              ) : (
+                <SelectGroup>
+                  <SelectLabel>AI Generative Studio Relighting</SelectLabel>
+                  <SelectItem value="flux" className="font-semibold text-amber-500 dark:text-amber-400">
+                    <span className="flex items-center gap-1">
+                      <Star className="h-3 w-3 fill-amber-400 text-amber-400 shrink-0" />
+                      Fal.ai FLUX Kontext Dev (Recommended) — $0.025
+                    </span>
+                  </SelectItem>
+                  <SelectItem value="grok">xAI Grok Imagine Image Edit — $0.022</SelectItem>
+                  <SelectItem value="photoroom">Photoroom Studio API — $0.100</SelectItem>
+                  <SelectItem value="gemini">Google Gemini 2.5 Studio AI — $0.060</SelectItem>
+                  <SelectItem value="openai">OpenAI GPT Image Studio AI</SelectItem>
+                </SelectGroup>
+              )}
+            </SelectContent>
+          </Select>
+        </div>
+
+        {/* OpenAI Sub-Model Dropdown (shadcn) */}
         {selectedTier === "openai" && (
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <span className="font-medium text-muted-foreground">Model:</span>
-            <select
-              value={openAiModel}
-              onChange={(e) => onChangeOpenAiModel(e.target.value as OpenAiModel)}
-              className="h-7 rounded border bg-background px-1 text-xs font-medium"
-            >
-              <option value="gpt-image-1-mini">GPT Image 1 Mini — $0.020</option>
-              <option value="gpt-image-1.5">GPT Image 1.5 — $0.040</option>
-              <option value="gpt-image-2">GPT Image 2 — $0.060</option>
-            </select>
+            <Select value={openAiModel} onValueChange={(val) => onChangeOpenAiModel(val as OpenAiModel)}>
+              <SelectTrigger className="w-[200px] h-8">
+                <SelectValue placeholder="Select OpenAI Model" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="gpt-image-1-mini">GPT Image 1 Mini — $0.020</SelectItem>
+                <SelectItem value="gpt-image-1.5">GPT Image 1.5 — $0.040</SelectItem>
+                <SelectItem value="gpt-image-2">GPT Image 2 — $0.060</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         )}
 
-        {/* FLUX Sub-Model Dropdown */}
+        {/* FLUX Sub-Model Dropdown (shadcn) */}
         {selectedTier === "flux" && (
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <span className="font-medium text-muted-foreground">Model:</span>
-            <select
-              value={fluxModel}
-              onChange={(e) => onChangeFluxModel(e.target.value as FluxModel)}
-              className="h-7 rounded border bg-background px-1 text-xs font-medium"
-            >
-              <option value="flux-pro-1.0-fill">FLUX Inpainting (Product Preservation) — $0.050</option>
-              <option value="flux-pro-1.1">FLUX 1.1 Pro — $0.040</option>
-              <option value="flux-pro-1.1-ultra">FLUX 1.1 Pro Ultra — $0.060</option>
-              <option value="flux-dev">FLUX Dev — $0.025</option>
-            </select>
+            <Select value={fluxModel} onValueChange={(val) => onChangeFluxModel(val as FluxModel)}>
+              <SelectTrigger className="w-[310px] h-8">
+                <SelectValue placeholder="Select FLUX Model" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="flux-kontext-dev" className="font-semibold text-amber-500 dark:text-amber-400">
+                  <span className="flex items-center gap-1">
+                    <Star className="h-3 w-3 fill-amber-400 text-amber-400 shrink-0" />
+                    Fal.ai FLUX Kontext Dev (Recommended) — $0.025
+                  </span>
+                </SelectItem>
+                <SelectItem value="flux-pro-1.0-fill">Direct BFL FLUX Inpainting — $0.050</SelectItem>
+                <SelectItem value="flux-pro-1.1">Direct BFL FLUX 1.1 Pro — $0.040</SelectItem>
+                <SelectItem value="flux-pro-1.1-ultra">Direct BFL FLUX 1.1 Pro Ultra — $0.060</SelectItem>
+                <SelectItem value="flux-dev">Direct BFL FLUX Dev — $0.025</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         )}
 
-        {/* Grok AI Resolution Dropdown */}
+        {/* Grok AI Resolution Dropdown (shadcn) */}
         {selectedTier === "grok" && (
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <span className="font-medium text-muted-foreground">AI Res:</span>
-            <select
-              value={grokResolution}
-              onChange={(e) => handleSelectGrokResolution(e.target.value as GrokResolution)}
-              className="h-7 rounded border bg-background px-1 text-xs font-medium"
-            >
-              <option value="1k">1k (1024 × 1024) — $0.022</option>
-              <option value="2k">2k (2048 × 2048) — $0.022</option>
-            </select>
+            <Select value={grokResolution} onValueChange={(val) => onChangeGrokResolution(val as GrokResolution)}>
+              <SelectTrigger className="w-[180px] h-8">
+                <SelectValue placeholder="Resolution" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="1k">1k (1024 × 1024) — $0.022</SelectItem>
+                <SelectItem value="2k">2k (2048 × 2048) — $0.022</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         )}
 
-        {/* OpenAI Quality Dropdown */}
+        {/* OpenAI Quality Dropdown (shadcn) */}
         {selectedTier === "openai" && (
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <span className="font-medium text-muted-foreground">Quality:</span>
-            <select
-              value={openAiQuality}
-              onChange={(e) => onChangeOpenAiQuality(e.target.value as OpenAiQuality)}
-              className="h-7 rounded border bg-background px-1 text-xs font-medium"
-            >
-              <option value="low">Low (Fast)</option>
-              <option value="medium">Medium (Standard)</option>
-              <option value="high">High (HD Detail)</option>
-            </select>
+            <Select value={openAiQuality} onValueChange={(val) => onChangeOpenAiQuality(val as OpenAiQuality)}>
+              <SelectTrigger className="w-[140px] h-8">
+                <SelectValue placeholder="Quality" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="low">Low (Fast)</SelectItem>
+                <SelectItem value="medium">Medium (Standard)</SelectItem>
+                <SelectItem value="high">High (HD Detail)</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         )}
 
-        {/* OpenAI Resolution Dropdown */}
+        {/* OpenAI Resolution Dropdown (shadcn) */}
         {selectedTier === "openai" && (
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <span className="font-medium text-muted-foreground">AI Res:</span>
-            <select
-              value={openAiSize}
-              onChange={(e) => handleSelectOpenAiSize(e.target.value as OpenAiSize)}
-              className="h-7 rounded border bg-background px-1 text-xs font-medium"
-            >
-              <option value="1024x1024">1024 × 1024 (Square 1:1)</option>
-              <option value="1792x1024">1792 × 1024 (Landscape 16:9)</option>
-              <option value="1024x1792">1024 × 1792 (Portrait 9:16)</option>
-              <option value="512x512">512 × 512 (Compact 1:1)</option>
-            </select>
+            <Select value={openAiSize} onValueChange={(val) => onChangeOpenAiSize(val as OpenAiSize)}>
+              <SelectTrigger className="w-[190px] h-8">
+                <SelectValue placeholder="AI Size" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="1024x1024">1024 × 1024 (Square 1:1)</SelectItem>
+                <SelectItem value="1792x1024">1792 × 1024 (Landscape 16:9)</SelectItem>
+                <SelectItem value="1024x1792">1024 × 1792 (Portrait 9:16)</SelectItem>
+                <SelectItem value="512x512">512 × 512 (Compact 1:1)</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         )}
 
         {/* HTML Color Picker */}
         <div className="flex items-center gap-1">
-          <span className="text-muted-foreground">BG:</span>
+          <span className="text-muted-foreground font-medium">BG:</span>
           <input
             type="color"
             value={backgroundColor}
@@ -219,27 +310,28 @@ export function BgRemovalPanel({
           <span className="font-mono text-[11px]">{backgroundColor}</span>
         </div>
 
-        {/* Shadow Mode Select */}
-        <div className="flex items-center gap-1">
-          <span className="text-muted-foreground">Shadow:</span>
-          <select
-            value={shadowMode}
-            onChange={(e) => onChangeShadowMode(e.target.value as ShadowMode)}
-            className="h-7 rounded border bg-background px-1 text-xs font-medium"
-          >
-            {isCutoutProvider ? (
-              <>
-                <option value="preserve">Preserve Continuous Shadow (Alpha)</option>
-                <option value="generate">Generated Ground Shadow (Alpha)</option>
-                <option value="none">None (Pure Cutout)</option>
-              </>
-            ) : (
-              <>
-                <option value="generate">AI Generated Studio Shadow</option>
-                <option value="none">None (Clean Background)</option>
-              </>
-            )}
-          </select>
+        {/* Shadow Mode Select (shadcn) */}
+        <div className="flex items-center gap-1.5">
+          <span className="text-muted-foreground font-medium">Shadow:</span>
+          <Select value={shadowMode} onValueChange={(val) => onChangeShadowMode(val as ShadowMode)}>
+            <SelectTrigger className="w-[230px] h-8">
+              <SelectValue placeholder="Shadow Mode" />
+            </SelectTrigger>
+            <SelectContent>
+              {isCutoutProvider ? (
+                <>
+                  <SelectItem value="preserve">Preserve Continuous Shadow (Alpha)</SelectItem>
+                  <SelectItem value="generate">Generated Ground Shadow (Alpha)</SelectItem>
+                  <SelectItem value="none">None (Pure Cutout)</SelectItem>
+                </>
+              ) : (
+                <>
+                  <SelectItem value="generate">AI Generated Studio Shadow</SelectItem>
+                  <SelectItem value="none">None (Clean Background)</SelectItem>
+                </>
+              )}
+            </SelectContent>
+          </Select>
         </div>
 
         {/* Dimensions & PPI */}
@@ -251,7 +343,7 @@ export function BgRemovalPanel({
             onChange={(e) =>
               onChangeTargetWidth(parseInt(e.target.value, 10) || 1)
             }
-            className="h-7 w-16 text-xs"
+            className="h-8 w-16 text-xs"
           />
         </div>
 
@@ -263,7 +355,7 @@ export function BgRemovalPanel({
             onChange={(e) =>
               onChangeTargetHeight(parseInt(e.target.value, 10) || 1)
             }
-            className="h-7 w-16 text-xs"
+            className="h-8 w-16 text-xs"
           />
         </div>
 
@@ -275,21 +367,23 @@ export function BgRemovalPanel({
             onChange={(e) =>
               onChangeTargetPpi(parseInt(e.target.value, 10) || 1)
             }
-            className="h-7 w-16 text-xs"
+            className="h-8 w-16 text-xs"
           />
         </div>
 
-        <div className="flex items-center gap-1">
-          <span className="text-muted-foreground">Fit:</span>
-          <select
-            value={fitStrategy}
-            onChange={(e) => onChangeFitStrategy(e.target.value as any)}
-            className="h-7 rounded border bg-background px-1 text-xs"
-          >
-            <option value="contain">Contain</option>
-            <option value="cover">Cover</option>
-            <option value="stretch">Stretch</option>
-          </select>
+        {/* Fit Strategy Select (shadcn) */}
+        <div className="flex items-center gap-1.5">
+          <span className="text-muted-foreground font-medium">Fit:</span>
+          <Select value={fitStrategy} onValueChange={(val) => onChangeFitStrategy(val as any)}>
+            <SelectTrigger className="w-[100px] h-8">
+              <SelectValue placeholder="Fit" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="contain">Contain</SelectItem>
+              <SelectItem value="cover">Cover</SelectItem>
+              <SelectItem value="stretch">Stretch</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
 
         <div className="ml-auto">
@@ -297,10 +391,11 @@ export function BgRemovalPanel({
             size="xs"
             disabled={isProcessing || imageCount === 0}
             onClick={onRunBatch}
+            className="font-semibold h-8 px-3"
           >
             {isProcessing ? (
               <>
-                <Loader2 className="mr-1 size-3 animate-spin" />
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
                 Processing...
               </>
             ) : (
@@ -341,8 +436,8 @@ export function BgRemovalPanel({
           <textarea
             value={prompt}
             onChange={(e) => onChangePrompt(e.target.value)}
-            rows={6}
-            className="w-full resize-y rounded border bg-background p-2 font-mono text-[11px] leading-relaxed focus:outline-hidden"
+            rows={5}
+            className="w-full resize-y rounded-lg border border-input bg-background p-2.5 font-mono text-[11px] leading-relaxed focus:outline-none focus:ring-2 focus:ring-primary/30"
             placeholder={DEFAULT_PACKSHOT_PROMPT}
           />
         </div>
